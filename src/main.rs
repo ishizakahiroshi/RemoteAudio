@@ -621,10 +621,14 @@ fn print_startup_banner(
 /// apart in `token list`, not enough to authenticate with.
 #[cfg(windows)]
 fn mask_token(token: &str) -> String {
+    // The ends shown take 16 characters. A token is only shortened this way when
+    // at least 32 characters stay hidden; a generated one (56) always qualifies.
+    const SHOWN: usize = 12 + 4;
+    const MIN_HIDDEN: usize = 32;
     let chars: Vec<char> = token.chars().collect();
-    if chars.len() <= 16 {
-        // Too short to reveal a prefix and a suffix without giving away most of
-        // it — a hand-added token can be any length.
+    if chars.len() < SHOWN + MIN_HIDDEN {
+        // Too short to reveal a prefix and a suffix without giving away too much
+        // of it — a hand-added token can be any length.
         return "…".to_string();
     }
     let head: String = chars[..12].iter().collect();
@@ -773,6 +777,7 @@ fn run_setup() {
     println!();
 
     // Port
+    let old_port = cfg.server.port;
     println!("4) Port  (currently: {})", cfg.server.port);
     print!("   Change? [y/N]: ");
     std::io::stdout().flush().ok();
@@ -814,6 +819,52 @@ fn run_setup() {
         std::process::exit(1);
     }
     println!("Saved. Restart RemoteAudio for changes to take effect.");
+
+    let exe = std::env::current_exe().unwrap_or_else(|_| "RemoteAudio.exe".into());
+    let notice = port_change_firewall_notice(old_port, &cfg, autostart::packaged(), &exe);
+    if !notice.is_empty() {
+        println!();
+        for line in notice {
+            println!("{line}");
+        }
+    }
+}
+
+/// What `setup` adds after saving when it moved the port of a server other
+/// machines are meant to reach. The inbound firewall rule names a port, so the
+/// one added earlier (by `--install-autostart`, or the Store package's own) no
+/// longer covers the new one and the LAN goes quiet with no visible reason.
+/// Empty when nothing needs doing.
+#[cfg(windows)]
+fn port_change_firewall_notice(
+    old_port: u16,
+    cfg: &config::Config,
+    packaged: bool,
+    exe: &std::path::Path,
+) -> Vec<String> {
+    let port = cfg.server.port;
+    if port == old_port || !cfg.lan_exposed() {
+        return Vec::new();
+    }
+    if packaged {
+        if port == autostart::PACKAGED_FIREWALL_PORT {
+            return Vec::new();
+        }
+        return vec![
+            format!(
+                "Firewall: the package only opens TCP {}. Other machines cannot reach port {port}",
+                autostart::PACKAGED_FIREWALL_PORT
+            ),
+            "until this rule is added once from an elevated prompt:".to_string(),
+            format!("  {}", autostart::firewall_command_hint(None, port)),
+        ];
+    }
+    vec![
+        format!("Firewall: an inbound rule added for port {old_port} does not cover port {port}."),
+        "Run `RemoteAudio --install-autostart` again to move it, or add the rule".to_string(),
+        "from an elevated prompt:".to_string(),
+        format!("  {}", autostart::firewall_command_hint(Some(exe), port)),
+    ]
 }
 
 #[cfg(windows)]
@@ -1118,9 +1169,52 @@ fn run_token(_: &[String]) {
 #[cfg(all(test, windows))]
 mod tests {
     use super::{
-        mask_share_url, mask_token, prints_to_a_terminal, sanitize_terminal_text, truncate,
-        DEFAULT_COMMAND,
+        mask_share_url, mask_token, port_change_firewall_notice, prints_to_a_terminal,
+        sanitize_terminal_text, truncate, DEFAULT_COMMAND,
     };
+    use crate::config::Config;
+    use std::path::Path;
+
+    fn cfg(bind: &str, port: u16) -> Config {
+        let mut c = Config::default();
+        c.server.bind = bind.to_string();
+        c.server.port = port;
+        c
+    }
+
+    #[test]
+    fn setup_says_nothing_about_the_firewall_when_the_port_stays() {
+        let exe = Path::new(r"C:\Tools\RemoteAudio.exe");
+        assert!(port_change_firewall_notice(17650, &cfg("0.0.0.0", 17650), false, exe).is_empty());
+        // Host-only: nothing on the LAN needs the inbound rule.
+        assert!(
+            port_change_firewall_notice(17650, &cfg("127.0.0.1", 18000), false, exe).is_empty()
+        );
+        // The Store package's own rule covers the default port.
+        assert!(port_change_firewall_notice(18000, &cfg("0.0.0.0", 17650), true, exe).is_empty());
+    }
+
+    #[test]
+    fn setup_tells_a_portable_install_how_to_move_the_firewall_rule() {
+        let exe = Path::new(r"C:\Tools\RemoteAudio.exe");
+        let text =
+            port_change_firewall_notice(17650, &cfg("0.0.0.0", 18000), false, exe).join("\n");
+        assert!(text.contains("--install-autostart"), "{text}");
+        assert!(text.contains("localport=18000"), "{text}");
+        assert!(
+            text.contains(r#"program="C:\Tools\RemoteAudio.exe""#),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn setup_tells_a_store_install_which_rule_to_add() {
+        let exe = Path::new(r"C:\Tools\RemoteAudio.exe");
+        let text = port_change_firewall_notice(17650, &cfg("0.0.0.0", 18000), true, exe).join("\n");
+        assert!(text.contains("localport=18000"), "{text}");
+        assert!(!text.contains("program="), "{text}");
+        assert!(!text.contains("--install-autostart"), "{text}");
+    }
 
     #[test]
     fn a_bare_launch_starts_the_resident_supervisor() {
@@ -1179,8 +1273,21 @@ mod tests {
     }
 
     #[test]
+    fn mask_token_hides_hand_written_tokens_that_are_not_long_enough() {
+        // Showing 16 characters of a 17–47 character token leaves too little
+        // hidden. Only a token with at least 32 hidden characters shows its ends.
+        for len in [17, 20, 28, 40, 47] {
+            let token: String = "0123456789abcdef".chars().cycle().take(len).collect();
+            assert_eq!(mask_token(&token), "…", "length {len}");
+        }
+        let token: String = "0123456789abcdef".chars().cycle().take(48).collect();
+        assert_eq!(mask_token(&token), "0123456789ab…cdef");
+    }
+
+    #[test]
     fn mask_share_url_hides_only_the_fragment() {
-        let url = "http://203.0.113.5:17650/#t=ar_live_0123456789abcdef0123456789abcdef";
+        let url =
+            "http://203.0.113.5:17650/#t=ar_live_0123456789abcdef0123456789abcdef0123456789abcdef";
         let masked = mask_share_url(url);
         assert!(masked.starts_with("http://203.0.113.5:17650/#t=ar_live_0123…"));
         assert!(!masked.contains("89abcdef0123456789"));
