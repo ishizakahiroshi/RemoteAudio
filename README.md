@@ -151,10 +151,10 @@ recovery off.
 
 ## Volume and mute
 
-Open the built-in Web UI from the host or a LAN client. The master-volume panel
+Open the built-in Web UI from the host or a LAN client. The master-volume control
 uses the current default **Multimedia** render endpoint and provides a 0–100%
 slider plus mute/unmute. Changes made in Windows are picked up by the Web UI's
-three-second refresh, and switching the output device refreshes the panel for
+three-second refresh, and switching the output device refreshes the control for
 the new endpoint.
 
 The same state is available through the authenticated HTTP API:
@@ -259,7 +259,7 @@ Device usage history (for `device_sort = "recent"`) is stored separately in `%AP
 ## Security posture
 
 - **Exposed to the LAN by default** (`bind = "0.0.0.0"`). The Windows Firewall prompt on first run is the outer gate; the bearer token is the inner gate. Lock down with `RemoteAudio setup` (bind `127.0.0.1`) if you don't want remote control.
-- Bearer token authentication required for every **non-loopback** client on all API endpoints; loopback (the host itself) is bypassed. Tokens are named and individually revocable — `RemoteAudio token add|revoke|list`.
+- Bearer token authentication required for every **non-loopback** client on all API endpoints; loopback (the host itself) is bypassed. A loopback request that a reverse proxy relayed (it carries a forwarding header such as `X-Forwarded-For`) is not the host itself and needs the token too. Tokens are named and individually revocable — `RemoteAudio token add|revoke|list`.
 - **Revocation is immediate.** The running server re-reads the token set when `config.toml` changes (checked at most once a second), so `token revoke` stops a leaked token without a restart. Writes are atomic, so the server never reads a half-saved file.
 - **DNS-rebinding guard**: a request is accepted only when its `Host` header matches loopback or a current LAN IP, so a malicious page whose DNS re-resolves to `127.0.0.1` cannot reach the API. Applies to the Web UI assets as well, not just the API.
 - Optional **allowlist** (`allowed_networks`) refuses non-loopback source IPs outside the listed networks before token checking.
@@ -294,6 +294,19 @@ revoke it. Accordingly:
   `Host`. A browser old enough to omit that header would need `Origin` rewritten to
   match as well; a first-class "trusted hostname" setting remains deferred and is
   not scheduled for a specific milestone.
+- **The proxy must mark what it relays.** Every client behind the proxy reaches the
+  server from `127.0.0.1`, so the server tells them apart from the host's own
+  browser by a forwarding header. Caddy's `reverse_proxy` adds `X-Forwarded-For` on
+  its own; in nginx add `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`;
+  with any other proxy, check that it sends one of the headers below.
+  A request carrying `Forwarded`, `X-Forwarded-For`, `X-Forwarded-Host`,
+  `X-Forwarded-Proto`, `X-Real-IP` or `Via` is treated as a LAN client: it needs the
+  bearer token (open `https://<proxy>/#t=<token>` once; `RemoteAudio token list --show`
+  prints the token) and gets no share URLs. Without such a header the proxy's
+  clients would be taken for the host itself and skip the token.
+- Behind a proxy the server only sees the proxy's address, so restrict sources at
+  the proxy and leave `allowed_networks` empty: when it is set, relayed requests are
+  refused like any other address outside the list.
 - Automatic HTTPS provisioning (mkcert, self-signed helpers) stays out of scope
   see Non-goals.
 
