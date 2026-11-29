@@ -386,17 +386,15 @@ fn run_serve(no_open: bool) {
         }
     };
 
-    let history_state = match history::load(&history_path) {
-        Ok(h) => h,
-        Err(e) => {
-            eprintln!(
-                "[warn] cannot load history at {}: {} (starting empty)",
-                history_path.display(),
-                e
-            );
-            history::History::default()
-        }
-    };
+    let (history_state, history_error) = history::load_or_keep(&history_path);
+    if let Some(e) = history_error {
+        eprintln!(
+            "[warn] cannot load history at {}: {} (starting empty; the file is left \
+             untouched until a later start can read it)",
+            history_path.display(),
+            e
+        );
+    }
 
     // Resolve bind + port before the runtime starts: a hand-edited `bind = "::1"`
     // or `port = 0` used to surface as an opaque parse failure (or, worse, an

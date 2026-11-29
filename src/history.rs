@@ -14,6 +14,11 @@ pub struct History {
     /// device_id -> unix seconds when last set as default.
     #[serde(default)]
     pub last_used: HashMap<String, u64>,
+    /// Set when `history.toml` exists but could not be read at startup. The
+    /// in-memory history still works for this run; [`save`] refuses to write, so
+    /// the timestamps in the file survive until a later start can read them.
+    #[serde(skip)]
+    pub unreadable_on_disk: bool,
 }
 
 impl History {
@@ -43,7 +48,29 @@ pub fn load(path: &Path) -> std::io::Result<History> {
     }
 }
 
+/// [`load`] for the server: never fails. A missing file is an empty history, as
+/// in `load`. A file that is there but cannot be read (locked by another
+/// program, damaged) also starts empty, but is marked so the first device
+/// switch does not replace it — the error is returned for the caller to report.
+pub fn load_or_keep(path: &Path) -> (History, Option<std::io::Error>) {
+    match load(path) {
+        Ok(history) => (history, None),
+        Err(e) => (
+            History {
+                unreadable_on_disk: true,
+                ..History::default()
+            },
+            Some(e),
+        ),
+    }
+}
+
 pub fn save(path: &Path, history: &History) -> std::io::Result<()> {
+    if history.unreadable_on_disk {
+        return Err(std::io::Error::other(
+            "it could not be read at startup, so it is left untouched until the next start",
+        ));
+    }
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
@@ -136,5 +163,42 @@ mod tests {
             leftovers.is_empty(),
             "temp files left behind: {leftovers:?}"
         );
+    }
+
+    #[test]
+    fn a_history_file_that_cannot_be_read_is_not_overwritten() {
+        let scratch = Scratch::new();
+        let path = scratch.path();
+        let original = "last_used = [not toml";
+        fs::write(&path, original).expect("write damaged history");
+
+        let (mut history, error) = load_or_keep(&path);
+        assert!(error.is_some(), "the damage has to be reported");
+        assert!(history.last_used.is_empty());
+
+        // The first device switch after such a start.
+        history.touch("device-1");
+        assert!(save(&path, &history).is_err());
+        assert_eq!(
+            fs::read_to_string(&path).expect("read history"),
+            original,
+            "the file on disk must be left as it was"
+        );
+        // This run still remembers the switch.
+        assert!(history.last_used_at("device-1").is_some());
+    }
+
+    #[test]
+    fn a_missing_history_file_starts_empty_and_can_be_written() {
+        let scratch = Scratch::new();
+        let path = scratch.path();
+        let (mut history, error) = load_or_keep(&path);
+        assert!(error.is_none());
+        history.touch("device-1");
+        save(&path, &history).expect("save a fresh history");
+        assert!(load(&path)
+            .expect("load")
+            .last_used_at("device-1")
+            .is_some());
     }
 }
