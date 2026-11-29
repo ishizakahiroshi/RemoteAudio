@@ -225,9 +225,11 @@ struct StatusBody {
     /// Whether `POST /api/restart` will do anything. The UI hides its restart
     /// button when this is false rather than offering a button that answers 501.
     supervised: bool,
-    /// LAN URLs with the token pre-embedded in `#t=` — the Web UI shows these
-    /// as one-tap-copy in a "connect from another machine" panel. Sorted:
-    /// physical NICs first, virtual switches last.
+    /// LAN URLs with the token pre-embedded in `#t=` — the Web UI offers these
+    /// for one-tap copy under "connect from another machine". Filled in only
+    /// for the host itself (`is_host_itself`), never for a LAN client or a
+    /// request relayed by a proxy. Sorted: physical NICs first, virtual
+    /// switches last.
     share_urls: Vec<net::ShareEntry>,
     default_console: Option<String>,
     default_multimedia: Option<String>,
@@ -237,6 +239,7 @@ struct StatusBody {
 async fn status_handler(
     State(state): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
 ) -> Response {
     let devices = match state.audio.run(audio::list_devices).await {
         Ok(Ok(d)) => d,
@@ -257,8 +260,9 @@ async fn status_handler(
         supervised: state.supervised,
         // AR-14: hand the token-bearing share URLs only to loopback (the host
         // itself). LAN clients already hold a token and don't need every NIC's
-        // URL; withholding them shrinks the token's exposure surface.
-        share_urls: if is_loopback(peer.ip()) {
+        // URL; withholding them shrinks the token's exposure surface. A request
+        // relayed by a reverse proxy on the host is a LAN client too.
+        share_urls: if is_host_itself(peer.ip(), &headers) {
             net::build_share_entries(&state.config, state.auth.share_token().as_deref())
         } else {
             Vec::new()
@@ -551,10 +555,11 @@ async fn network_guard(
 
     // AR-04: CIDR allowlist. When `allowed_networks` is non-empty, a
     // non-loopback peer whose IP is outside every listed network is refused
-    // before anything else. Loopback is always allowed so the host never
-    // locks itself out.
+    // before anything else. The host itself is always allowed so it never
+    // locks itself out — but a request a reverse proxy relayed is not the host
+    // itself, and its real source is unknown here, so it gets no exemption.
     if !state.config.server.allowed_networks.is_empty()
-        && !is_loopback(ip)
+        && !is_host_itself(ip, request.headers())
         && !ip_in_networks(ip, &state.config.server.allowed_networks)
     {
         return forbidden("source address not allowed");
@@ -591,7 +596,7 @@ async fn api_middleware(
 
     match authorize(
         state.auth.require_token(),
-        is_loopback(peer.ip()),
+        is_host_itself(peer.ip(), request.headers()),
         header,
         |token| state.auth.matches(token),
     ) {
@@ -609,7 +614,8 @@ enum Authorized {
 ///
 /// Loopback bypass: connections from 127.0.0.1 / ::1 are OS-guaranteed to
 /// originate on the host itself, where the user already has full control of the
-/// audio settings. LAN clients always need a token.
+/// audio settings. LAN clients always need a token — including the ones a
+/// reverse proxy on the host relays (see [`is_host_itself`]).
 fn authorize(
     require_token: bool,
     loopback: bool,
@@ -696,6 +702,29 @@ fn is_loopback(ip: IpAddr) -> bool {
         IpAddr::V4(a) => a.is_loopback(),
         IpAddr::V6(a) => a.is_loopback(),
     }
+}
+
+/// Headers a reverse proxy adds when it relays a request. Their values are
+/// never trusted (a client can send them too); only their presence is used,
+/// and only to take an exemption away.
+const FORWARDING_HEADERS: [&str; 6] = [
+    "forwarded",
+    "x-forwarded-for",
+    "x-forwarded-host",
+    "x-forwarded-proto",
+    "x-real-ip",
+    "via",
+];
+
+/// True when the request comes from the host itself: a loopback TCP peer that
+/// is not relaying for someone else.
+///
+/// The README's TLS setup puts a reverse proxy on the host and forwards to
+/// `127.0.0.1`, so every LAN client behind it arrives with a loopback peer. A
+/// forwarding header is what marks those requests; they get the same treatment
+/// as any LAN client (bearer token, `allowed_networks`, no share URLs).
+fn is_host_itself(peer: IpAddr, headers: &HeaderMap) -> bool {
+    is_loopback(peer) && !FORWARDING_HEADERS.iter().any(|h| headers.contains_key(*h))
 }
 
 /// True if `ip` falls inside any configured network. Unparseable entries are
@@ -906,6 +935,25 @@ mod tests {
             !allowed(authorize(true, false, None, never)),
             "LAN peer with tokens required"
         );
+    }
+
+    #[test]
+    fn only_an_unrelayed_loopback_peer_is_the_host_itself() {
+        let ip = |s: &str| s.parse::<IpAddr>().expect("ip");
+        assert!(is_host_itself(ip("127.0.0.1"), &headers(&[])));
+        assert!(is_host_itself(ip("::1"), &headers(&[])));
+        assert!(!is_host_itself(ip("192.0.2.44"), &headers(&[])));
+        for name in FORWARDING_HEADERS {
+            assert!(
+                !is_host_itself(ip("127.0.0.1"), &headers(&[(name, "192.0.2.44")])),
+                "{name}"
+            );
+        }
+        // Unrelated headers do not change the answer.
+        assert!(is_host_itself(
+            ip("127.0.0.1"),
+            &headers(&[("user-agent", "curl/8")])
+        ));
     }
 
     // ---- Host allowlist ----------------------------------------------------
@@ -1135,6 +1183,10 @@ mod tests {
     }
 
     async fn spawn_supervised_test_server(supervised: bool) -> SocketAddr {
+        spawn_test_server_with(supervised, Config::default()).await
+    }
+
+    async fn spawn_test_server_with(supervised: bool, config: Config) -> SocketAddr {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("bind ephemeral port");
@@ -1147,6 +1199,7 @@ mod tests {
         ];
         let app = build_router(AppState {
             supervised,
+            config: Arc::new(config),
             ..test_state(hosts)
         });
         tokio::spawn(async move {
@@ -1309,5 +1362,83 @@ mod tests {
         .expect("join");
 
         assert!(response.starts_with("HTTP/1.1 403"), "{response}");
+    }
+
+    // ---- Reverse proxy on the host -----------------------------------------
+
+    /// A request as a TLS reverse proxy on the host relays it: the TCP peer is
+    /// loopback, `Host` is rewritten to the upstream (as the README says to),
+    /// and the proxy has added a forwarding header. The browser behind it sent
+    /// `Sec-Fetch-Site: same-origin`.
+    fn proxied(addr: SocketAddr, request_line: &str, forwarding: &str) -> String {
+        let host = format!("127.0.0.1:{}", addr.port());
+        let mut stream = TcpStream::connect(addr).expect("connect");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .expect("read timeout");
+        let raw = format!(
+            "{request_line}\r\nHost: {host}\r\n{forwarding}\r\n\
+             Sec-Fetch-Site: same-origin\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        );
+        stream.write_all(raw.as_bytes()).expect("write");
+        let mut buf = Vec::new();
+        stream.read_to_end(&mut buf).expect("read");
+        String::from_utf8_lossy(&buf).to_string()
+    }
+
+    const FORWARDING_SHAPES: [&str; 6] = [
+        "X-Forwarded-For: 192.0.2.44",
+        "X-Real-IP: 192.0.2.44",
+        "Forwarded: for=192.0.2.44;proto=https",
+        "Via: 1.1 proxy.example",
+        "X-Forwarded-Proto: https",
+        "X-Forwarded-Host: audio.example",
+    ];
+
+    #[tokio::test]
+    async fn requests_relayed_by_a_proxy_on_the_host_still_need_a_token() {
+        let addr = spawn_test_server().await;
+        for forwarding in FORWARDING_SHAPES {
+            let response = tokio::task::spawn_blocking(move || {
+                proxied(addr, "POST /api/restart HTTP/1.1", forwarding)
+            })
+            .await
+            .expect("join");
+            // 401 before the handler: the loopback exemption is for the host
+            // itself, not for every LAN client a proxy relays.
+            assert!(
+                response.starts_with("HTTP/1.1 401"),
+                "{forwarding}: {response}"
+            );
+        }
+
+        // The host's own browser (no forwarding header) is still exempt.
+        let direct = tokio::task::spawn_blocking(move || same_origin_post(addr, "/api/restart"))
+            .await
+            .expect("join");
+        assert!(direct.starts_with("HTTP/1.1 501"), "{direct}");
+    }
+
+    #[tokio::test]
+    async fn allowed_networks_still_apply_to_proxied_requests() {
+        let mut config = Config::default();
+        config.server.allowed_networks = vec!["203.0.113.0/24".to_string()];
+        let addr = spawn_test_server_with(false, config).await;
+
+        let relayed = tokio::task::spawn_blocking(move || {
+            proxied(addr, "GET / HTTP/1.1", "X-Forwarded-For: 192.0.2.44")
+        })
+        .await
+        .expect("join");
+        assert!(relayed.starts_with("HTTP/1.1 403"), "{relayed}");
+        assert!(relayed.contains("source address not allowed"), "{relayed}");
+
+        // The host never locks itself out.
+        let host = format!("127.0.0.1:{}", addr.port());
+        let direct =
+            tokio::task::spawn_blocking(move || request(addr, "GET / HTTP/1.1", Some(&host)))
+                .await
+                .expect("join");
+        assert!(direct.starts_with("HTTP/1.1 200"), "{direct}");
     }
 }
