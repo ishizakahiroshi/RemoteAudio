@@ -72,8 +72,12 @@ const TIMER_MS: u32 = 1000;
 // per NIC and the count is only known when the menu opens.
 const ID_OPEN: usize = 1;
 const ID_RESTART: usize = 2;
-const ID_TOGGLE: usize = 3;
+// Stop and Start are separate ids on purpose. The menu shows one of them based
+// on the state when it opened; the click must send what was shown, not what the
+// state happens to be by the time the user picks it.
+const ID_STOP: usize = 3;
 const ID_QUIT: usize = 4;
+const ID_START: usize = 5;
 const ID_SHARE_BASE: usize = 100;
 const ID_SHORTCUT_BASE: usize = 200;
 
@@ -369,12 +373,8 @@ impl Tray {
                 ID_RESTART,
                 &self.strings.get("tray.menu.restart"),
             );
-            let toggle = if self.supervisor.state() == SupervisorState::Running {
-                "tray.menu.stop"
-            } else {
-                "tray.menu.start"
-            };
-            append(menu, MF_STRING, ID_TOGGLE, &self.strings.get(toggle));
+            let (toggle_id, toggle) = toggle_item(self.supervisor.state());
+            append(menu, MF_STRING, toggle_id, &self.strings.get(toggle));
             append(menu, MF_SEPARATOR, 0, "");
             append(
                 menu,
@@ -502,14 +502,8 @@ impl Tray {
             0 => {}
             ID_OPEN => self.open_ui(),
             ID_RESTART => self.supervisor.send(Request::Restart),
-            ID_TOGGLE => {
-                let request = if self.supervisor.state() == SupervisorState::Running {
-                    Request::Stop
-                } else {
-                    Request::Start
-                };
-                self.supervisor.send(request);
-            }
+            ID_STOP => self.supervisor.send(Request::Stop),
+            ID_START => self.supervisor.send(Request::Start),
             ID_QUIT => unsafe {
                 // Posted rather than destroyed inline: we are still inside the
                 // window procedure that owns this window.
@@ -837,6 +831,16 @@ fn load_config(path: &Path) -> Config {
         .unwrap_or_default()
 }
 
+/// The Stop/Start item for a menu opened while the supervisor is in `state`:
+/// its command id and its string key. The id alone decides what a click sends.
+fn toggle_item(state: SupervisorState) -> (usize, &'static str) {
+    if state == SupervisorState::Running {
+        (ID_STOP, "tray.menu.stop")
+    } else {
+        (ID_START, "tray.menu.start")
+    }
+}
+
 fn to_io(e: windows::core::Error) -> std::io::Error {
     std::io::Error::other(e.to_string())
 }
@@ -844,9 +848,40 @@ fn to_io(e: windows::core::Error) -> std::io::Error {
 #[cfg(test)]
 mod tests {
     use super::{address_of, fill, listening_address, shortcut_path};
+    use super::{toggle_item, ID_OPEN, ID_QUIT, ID_RESTART, ID_SHARE_BASE, ID_START, ID_STOP};
     use crate::config::Config;
     use crate::net::ShareEntry;
+    use crate::supervisor::SupervisorState;
     use std::path::Path;
+
+    #[test]
+    fn the_stop_and_start_items_carry_their_own_command() {
+        // What a click sends is fixed when the menu is built, so a state change
+        // while the menu is open cannot turn "Start" into a Stop request.
+        assert_eq!(
+            toggle_item(SupervisorState::Running),
+            (ID_STOP, "tray.menu.stop")
+        );
+        for state in [
+            SupervisorState::Restarting,
+            SupervisorState::Stopped,
+            SupervisorState::Failed,
+            SupervisorState::AutoRestartOff,
+        ] {
+            assert_eq!(
+                toggle_item(state),
+                (ID_START, "tray.menu.start"),
+                "{state:?}"
+            );
+        }
+        let ids = [ID_OPEN, ID_RESTART, ID_STOP, ID_QUIT, ID_START];
+        for (i, a) in ids.iter().enumerate() {
+            assert!(*a < ID_SHARE_BASE);
+            for b in &ids[i + 1..] {
+                assert_ne!(a, b);
+            }
+        }
+    }
 
     #[test]
     fn a_host_only_bind_shows_the_loopback_address() {
