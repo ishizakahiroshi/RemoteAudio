@@ -42,12 +42,31 @@ jobs:
     name: Build MSIX from the released exe and submit
     runs-on: windows-latest
     environment: store-publish
+    env:
+      RELEASE_TAG: ${{ inputs.tag }}
 
     steps:
+      - name: Validate release tag
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.-]+)?$ ]]
+
+      # Fully qualified: a bare name resolves to a branch of the same name first,
+      # and branches are not protected the way release tags are.
       - name: Checkout the tag
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.tag }}
+          ref: refs/tags/${{ inputs.tag }}
+          persist-credentials: false
+
+      - name: Verify the checkout is the release tag commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          head=$(git rev-parse HEAD)
+          tagged=$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")
+          test "$head" = "$tagged"
 
       # The published archive is the single source of truth, exactly as the
       # winget and npm channels treat it. Rebuilding here would produce a second
