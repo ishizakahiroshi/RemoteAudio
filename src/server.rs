@@ -61,6 +61,82 @@ const MAX_QUEUED_AUDIO_CALLS: usize = 16;
 /// local, short enough that nobody notices the pause.
 const RESTART_GRACE: Duration = Duration::from_millis(300);
 
+/// Shortest time between two re-enumerations of the host's addresses. A burst
+/// of requests with a foreign `Host` (a rebinding attempt, a stale bookmark)
+/// costs one enumeration per interval at most.
+const HOST_REFRESH_INTERVAL: Duration = Duration::from_secs(1);
+
+/// The `Host` allowlist, rebuilt on demand.
+///
+/// Share URLs, the tray and `RemoteAudio share` all enumerate the NICs when
+/// they are used, so they can hand out an address the machine gained after the
+/// server started (Wi-Fi joining after logon, a DHCP change, a new network). A
+/// list frozen at startup would then refuse the very URL it just advertised.
+/// So a `Host` that is not in the list triggers one rebuild — debounced — and
+/// is checked again. A rebuild only ever contains loopback names and the
+/// machine's own addresses, so a rebinding attacker's host name never gets in.
+pub struct HostAllowlist {
+    hosts: std::sync::RwLock<Arc<HashSet<String>>>,
+    last_refresh: std::sync::Mutex<Option<std::time::Instant>>,
+    interval: Duration,
+    rebuild: Box<dyn Fn() -> HashSet<String> + Send + Sync>,
+}
+
+impl HostAllowlist {
+    /// Build the list now with `rebuild`, and again with it when needed.
+    pub fn new(rebuild: impl Fn() -> HashSet<String> + Send + Sync + 'static) -> Self {
+        Self::with_interval(rebuild, HOST_REFRESH_INTERVAL)
+    }
+
+    fn with_interval(
+        rebuild: impl Fn() -> HashSet<String> + Send + Sync + 'static,
+        interval: Duration,
+    ) -> Self {
+        let initial = rebuild();
+        Self {
+            hosts: std::sync::RwLock::new(Arc::new(initial)),
+            last_refresh: std::sync::Mutex::new(Some(std::time::Instant::now())),
+            interval,
+            rebuild: Box::new(rebuild),
+        }
+    }
+
+    fn current(&self) -> Arc<HashSet<String>> {
+        self.hosts.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// Whether the request's `Host` is allowed, rebuilding the list once (at
+    /// most every `interval`) before saying no.
+    fn allows(&self, headers: &HeaderMap) -> bool {
+        if host_allowed(headers, &self.current()) {
+            return true;
+        }
+        // No Host at all: nothing a rebuild could change.
+        if header_str(headers, header::HOST.as_str()).is_none() {
+            return false;
+        }
+        self.refresh() && host_allowed(headers, &self.current())
+    }
+
+    /// Rebuild the list unless another request is doing it or the last rebuild
+    /// was too recent. True when this call rebuilt it.
+    fn refresh(&self) -> bool {
+        let Ok(mut last) = self.last_refresh.try_lock() else {
+            return false;
+        };
+        let now = std::time::Instant::now();
+        if let Some(previous) = *last {
+            if now.duration_since(previous) < self.interval {
+                return false;
+            }
+        }
+        *last = Some(now);
+        let fresh = (self.rebuild)();
+        *self.hosts.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(fresh);
+        true
+    }
+}
+
 #[derive(Clone)]
 pub struct AppState {
     /// Startup snapshot. Everything here needs a restart to change (bind, port,
@@ -71,9 +147,10 @@ pub struct AppState {
     pub audio: AudioGate,
     pub history: Arc<Mutex<History>>,
     pub history_path: Arc<PathBuf>,
-    /// AR-02 rebinding guard: allowed `Host` header values, built once at
-    /// startup from loopback names + current LAN IPs (see `net::build_allowed_hosts`).
-    pub allowed_hosts: Arc<HashSet<String>>,
+    /// AR-02 rebinding guard: allowed `Host` header values — loopback names +
+    /// this host's LAN IPs (see `net::build_allowed_hosts`), re-read when an
+    /// unknown `Host` arrives so an address gained after startup is accepted.
+    pub allowed_hosts: Arc<HostAllowlist>,
     /// Whether a supervisor is watching this process. `POST /api/restart` is
     /// only answerable when it is — without a parent to start us again, honouring
     /// the request would take the host offline until somebody walks over to it.
@@ -569,7 +646,7 @@ async fn network_guard(
     // whose DNS re-resolves to 127.0.0.1 makes the TCP peer look like loopback,
     // but its request still carries the attacker's own Host, which is not in
     // the allowlist.
-    if !host_allowed(request.headers(), &state.allowed_hosts) {
+    if !state.allowed_hosts.allows(request.headers()) {
         return forbidden("host not allowed");
     }
 
@@ -737,7 +814,7 @@ fn ip_in_networks(ip: IpAddr, networks: &[String]) -> bool {
         .any(|net| net.contains(&ip))
 }
 
-/// AR-02: accept only requests whose `Host` header is in the startup allowlist
+/// AR-02: accept only requests whose `Host` header is in the allowlist
 /// (loopback names + LAN IPs, with and without `:port`). Missing `Host` is
 /// refused — HTTP/1.1 requires it, and its absence is characteristic of crafted
 /// requests. An empty allowlist disables the check (defensive; not expected).
@@ -1004,6 +1081,112 @@ mod tests {
         assert!(host_allowed(&headers(&[]), &HashSet::new()));
     }
 
+    // ---- Addresses gained after startup ------------------------------------
+
+    /// An allowlist whose rebuild sees `192.0.2.10` once `joined` is set — a
+    /// NIC that got its address after the server started.
+    fn changing_allowlist(
+        interval: Duration,
+    ) -> (
+        HostAllowlist,
+        Arc<std::sync::atomic::AtomicBool>,
+        Arc<std::sync::atomic::AtomicUsize>,
+    ) {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        let joined = Arc::new(AtomicBool::new(false));
+        let rebuilds = Arc::new(AtomicUsize::new(0));
+        let list = HostAllowlist::with_interval(
+            {
+                let joined = joined.clone();
+                let rebuilds = rebuilds.clone();
+                move || {
+                    rebuilds.fetch_add(1, Ordering::SeqCst);
+                    let mut set: HashSet<String> =
+                        ["127.0.0.1:17650".to_string()].into_iter().collect();
+                    if joined.load(Ordering::SeqCst) {
+                        set.insert("192.0.2.10:17650".to_string());
+                    }
+                    set
+                }
+            },
+            interval,
+        );
+        (list, joined, rebuilds)
+    }
+
+    #[test]
+    fn an_address_gained_after_startup_is_accepted() {
+        use std::sync::atomic::Ordering;
+        let (list, joined, _) = changing_allowlist(Duration::ZERO);
+        let new_ip = headers(&[("host", "192.0.2.10:17650")]);
+        assert!(!list.allows(&new_ip), "not this host's address yet");
+
+        joined.store(true, Ordering::SeqCst);
+        assert!(
+            list.allows(&new_ip),
+            "the share URL just handed out must work"
+        );
+        // A host name is still never this host's address.
+        assert!(!list.allows(&headers(&[("host", "evil.example:17650")])));
+    }
+
+    #[test]
+    fn unknown_hosts_rebuild_the_list_at_most_once_per_interval() {
+        use std::sync::atomic::Ordering;
+        let (list, joined, rebuilds) = changing_allowlist(Duration::from_secs(3600));
+        assert_eq!(rebuilds.load(Ordering::SeqCst), 1, "built once at startup");
+        joined.store(true, Ordering::SeqCst);
+        for _ in 0..20 {
+            assert!(!list.allows(&headers(&[("host", "evil.example:17650")])));
+        }
+        assert!(!list.allows(&headers(&[])), "missing Host");
+        assert_eq!(rebuilds.load(Ordering::SeqCst), 1, "inside the interval");
+    }
+
+    #[tokio::test]
+    async fn the_server_answers_on_an_address_gained_after_startup() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind ephemeral port");
+        let addr = listener.local_addr().expect("local addr");
+        let port = addr.port();
+        let joined = Arc::new(AtomicBool::new(false));
+        let allowed_hosts = Arc::new(HostAllowlist::with_interval(
+            {
+                let joined = joined.clone();
+                move || {
+                    let mut set: HashSet<String> =
+                        [format!("127.0.0.1:{port}")].into_iter().collect();
+                    if joined.load(Ordering::SeqCst) {
+                        set.insert(format!("192.0.2.10:{port}"));
+                    }
+                    set
+                }
+            },
+            Duration::ZERO,
+        ));
+        let app = build_router(AppState {
+            allowed_hosts,
+            ..test_state(Vec::new())
+        });
+        tokio::spawn(async move {
+            let _ = axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await;
+        });
+
+        joined.store(true, Ordering::SeqCst);
+        let response = tokio::task::spawn_blocking(move || {
+            request(addr, "GET / HTTP/1.1", Some(&format!("192.0.2.10:{port}")))
+        })
+        .await
+        .expect("join");
+        assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    }
+
     // ---- CIDR allowlist ----------------------------------------------------
 
     #[test]
@@ -1150,7 +1333,10 @@ mod tests {
             audio: AudioGate::new(),
             history: Arc::new(Mutex::new(History::default())),
             history_path: Arc::new(dir.join("history.toml")),
-            allowed_hosts: Arc::new(allowed_hosts.into_iter().collect()),
+            allowed_hosts: Arc::new(HostAllowlist::new({
+                let set: HashSet<String> = allowed_hosts.into_iter().collect();
+                move || set.clone()
+            })),
             // Matches a bare `RemoteAudio serve`, which is what these tests
             // model. The supervised path is covered by its own test below.
             supervised: false,

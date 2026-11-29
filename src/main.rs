@@ -428,7 +428,10 @@ fn run_serve(no_open: bool) {
         open_url(&host_url);
     }
 
-    let allowed_hosts = net::build_allowed_hosts(&cfg);
+    let allowed_hosts = {
+        let cfg = cfg.clone();
+        server::HostAllowlist::new(move || net::build_allowed_hosts(&cfg))
+    };
     // Tokens are the one setting that must not be a startup snapshot: the CLI
     // edits config.toml from another process, and a revoke has to take effect
     // without a restart.

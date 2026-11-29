@@ -155,12 +155,13 @@ pub fn build_host_url(cfg: &Config) -> String {
     }
 }
 
-/// Host header values accepted by the AR-02 DNS-rebinding guard, built once at
-/// startup: loopback names plus every current LAN IPv4, each as bare host and
-/// `host:port`. A request whose `Host` is outside this set is refused, so an
-/// attacker page whose DNS re-resolves to `127.0.0.1` (rebinding) cannot pass
-/// its own hostname through even though the TCP peer looks like loopback.
-/// Snapshot at startup — a NIC added later needs a restart to be accepted.
+/// Host header values accepted by the AR-02 DNS-rebinding guard: loopback names
+/// plus every current LAN IPv4, each as bare host and `host:port`. A request
+/// whose `Host` is outside this set is refused, so an attacker page whose DNS
+/// re-resolves to `127.0.0.1` (rebinding) cannot pass its own hostname through
+/// even though the TCP peer looks like loopback. Built at startup and rebuilt
+/// by `server::HostAllowlist` when an unknown `Host` arrives, so an address the
+/// machine gains later is accepted without a restart.
 pub fn build_allowed_hosts(cfg: &Config) -> HashSet<String> {
     let port = cfg.server.port;
     let mut names = vec![
