@@ -560,6 +560,12 @@ fn print_startup_banner(
             println!("            OPEN to every machine that can reach this host. Set");
             println!("            require_token = true (or bind = 127.0.0.1) unless intentional.");
         }
+        if net::ipv6_wildcard_bind(cfg) {
+            println!();
+            println!("  [WARNING] bind = \"::\" answers over IPv6 only on Windows, so machines");
+            println!("            using this host's IPv4 address cannot connect, and no share URL");
+            println!("            is offered. Use bind = \"0.0.0.0\" for LAN access.");
+        }
         if generated {
             println!();
             println!("  [firewall] Windows may prompt to allow Remote Audio on the LAN — pick");
@@ -661,6 +667,11 @@ fn run_share() {
             "LAN is disabled (bind = {}). Run `RemoteAudio setup` to enable it.",
             cfg.server.bind
         );
+        return;
+    }
+    if net::ipv6_wildcard_bind(&cfg) {
+        println!("bind = \"::\" answers over IPv6 only on Windows, so there is no IPv4 URL to");
+        println!("share. Set bind = \"0.0.0.0\" in config.toml for LAN access.");
         return;
     }
     let entries = net::build_share_entries(&cfg, cfg.share_token());

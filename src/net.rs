@@ -76,19 +76,60 @@ pub fn build_share_entries(cfg: &Config, token: Option<&str>) -> Vec<ShareEntry>
     let Some(token) = token else {
         return Vec::new();
     };
+    share_entries_from(cfg, token, list_lan_ipv4())
+}
+
+/// [`build_share_entries`] over a given NIC list, so the bind rules can be
+/// tested without depending on the machine's own interfaces.
+///
+/// Only addresses the listener actually answers on are offered:
+///
+/// * `0.0.0.0` — every LAN IPv4 address.
+/// * One IPv4 address — that address only. The other NICs refuse the
+///   connection, and the tray copies the first entry it gets.
+/// * `::` — nothing. On Windows an IPv6 socket answers IPv6 only, so an IPv4
+///   URL would not connect (see [`ipv6_wildcard_bind`]).
+/// * One IPv6 address — that address only.
+fn share_entries_from(
+    cfg: &Config,
+    token: &str,
+    nics: Vec<(String, std::net::Ipv4Addr)>,
+) -> Vec<ShareEntry> {
     let port = cfg.server.port;
-    let mut entries: Vec<ShareEntry> = list_lan_ipv4()
-        .into_iter()
-        .map(|(iface, ip)| ShareEntry {
-            url: format!("http://{ip}:{port}/#t={token}"),
-            virtual_iface: is_virtual_iface(&iface),
-            interface: iface,
-        })
-        .collect();
+    let entry = |iface: String, host: String| ShareEntry {
+        url: format!("http://{host}:{port}/#t={token}"),
+        virtual_iface: is_virtual_iface(&iface),
+        interface: iface,
+    };
+    let mut entries: Vec<ShareEntry> = match crate::config::parse_bind(&cfg.server.bind) {
+        Ok(IpAddr::V4(v4)) if !v4.is_unspecified() => {
+            let iface = nics
+                .into_iter()
+                .find(|(_, ip)| *ip == v4)
+                .map(|(name, _)| name)
+                .unwrap_or_default();
+            vec![entry(iface, v4.to_string())]
+        }
+        Ok(IpAddr::V6(v6)) if v6.is_unspecified() => Vec::new(),
+        Ok(IpAddr::V6(v6)) => vec![entry(String::new(), format!("[{v6}]"))],
+        // `0.0.0.0`, and a bind that does not parse (the server refuses to start
+        // with it, so this only matters to `share` and the tray).
+        _ => nics
+            .into_iter()
+            .map(|(iface, ip)| entry(iface, ip.to_string()))
+            .collect(),
+    };
     // Stable sort by `virtual_iface` so physical NICs come first without
     // disturbing the OS enumeration order among peers.
     entries.sort_by_key(|e| e.virtual_iface);
     entries
+}
+
+/// True for `bind = "::"`. Windows opens IPv6 sockets as IPv6-only, so this
+/// setting is reachable over IPv6 alone: LAN machines using the host's IPv4
+/// address cannot connect, and no share URL is offered for it.
+pub fn ipv6_wildcard_bind(cfg: &Config) -> bool {
+    matches!(crate::config::parse_bind(&cfg.server.bind), Ok(IpAddr::V6(v6)) if v6.is_unspecified())
 }
 
 /// The URL a user on the host itself should open (auth bypassed for loopback).
@@ -195,6 +236,51 @@ mod tests {
             assert!(entry.url.starts_with("http://"), "{}", entry.url);
             assert!(entry.url.contains(":17650/#t=ar_live_x"), "{}", entry.url);
         }
+    }
+
+    fn nics() -> Vec<(String, std::net::Ipv4Addr)> {
+        vec![
+            (
+                "vEthernet (Default Switch)".to_string(),
+                "198.51.100.1".parse().unwrap(),
+            ),
+            ("Ethernet".to_string(), "203.0.113.5".parse().unwrap()),
+        ]
+    }
+
+    fn urls(entries: &[ShareEntry]) -> Vec<&str> {
+        entries.iter().map(|e| e.url.as_str()).collect()
+    }
+
+    #[test]
+    fn share_entries_for_a_wildcard_bind_list_every_nic_physical_first() {
+        let entries = share_entries_from(&cfg("0.0.0.0", 17650), "tok", nics());
+        assert_eq!(
+            urls(&entries),
+            [
+                "http://203.0.113.5:17650/#t=tok",
+                "http://198.51.100.1:17650/#t=tok"
+            ]
+        );
+    }
+
+    #[test]
+    fn share_entries_for_a_pinned_address_offer_only_that_address() {
+        let entries = share_entries_from(&cfg("203.0.113.5", 17650), "tok", nics());
+        assert_eq!(urls(&entries), ["http://203.0.113.5:17650/#t=tok"]);
+        assert_eq!(entries[0].interface, "Ethernet");
+
+        let v6 = share_entries_from(&cfg("2001:db8::1", 17650), "tok", nics());
+        assert_eq!(urls(&v6), ["http://[2001:db8::1]:17650/#t=tok"]);
+    }
+
+    #[test]
+    fn an_ipv6_wildcard_bind_offers_no_ipv4_share_url() {
+        let c = cfg("::", 17650);
+        assert!(share_entries_from(&c, "tok", nics()).is_empty());
+        assert!(ipv6_wildcard_bind(&c));
+        assert!(!ipv6_wildcard_bind(&cfg("0.0.0.0", 17650)));
+        assert!(!ipv6_wildcard_bind(&cfg("::1", 17650)));
     }
 
     #[test]
