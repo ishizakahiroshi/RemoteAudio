@@ -42,6 +42,9 @@ jobs:
     name: Build MSIX from the released exe and submit
     runs-on: windows-latest
     environment: store-publish
+    # Scripts read the tag from here, never as `${{ inputs.tag }}` in their
+    # text: an expression is pasted into the script before it runs, so an input
+    # could otherwise become code.
     env:
       RELEASE_TAG: ${{ inputs.tag }}
 
@@ -79,7 +82,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           New-Item -ItemType Directory -Force -Path canonical, target/release | Out-Null
-          gh release download "${{ inputs.tag }}" `
+          gh release download "$env:RELEASE_TAG" `
             --pattern 'audioremote-win32-x64.zip' --pattern 'SHA256SUMS.txt' `
             --dir canonical
           if ($LASTEXITCODE -ne 0) { throw "gh release download failed" }
@@ -105,7 +108,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $cargo = (Get-Content Cargo.toml | Select-String '^version\s*=\s*"(.+)"').Matches[0].Groups[1].Value
-          $tag = "${{ inputs.tag }}" -replace '^v', ''
+          $tag = $env:RELEASE_TAG -replace '^v', ''
           if ($cargo -ne $tag) { throw "tag $tag does not match Cargo.toml version $cargo" }
           Write-Host "Version: $cargo"
 

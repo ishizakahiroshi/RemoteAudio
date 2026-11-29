@@ -83,6 +83,54 @@ for (const [file, job] of PUBLISH_JOBS) {
   });
 }
 
+/** The script bodies of every `run: |` block in a job. */
+function runBlocks(jobText) {
+  const blocks = [];
+  const lines = jobText.split("\n");
+  for (let i = 0; i < lines.length; i++) {
+    const m = /^(\s*)run:\s*\|\s*$/.exec(lines[i]);
+    if (!m) continue;
+    const indent = m[1].length;
+    const body = [];
+    for (let j = i + 1; j < lines.length; j++) {
+      const line = lines[j];
+      if (line.trim() !== "" && line.length - line.trimStart().length <= indent) break;
+      body.push(line);
+    }
+    blocks.push(body.join("\n"));
+  }
+  return blocks;
+}
+
+test("msstore-publish never pastes the tag input into a script", () => {
+  // The value reaches scripts through the environment only, after the
+  // pattern check, so no input can become script text.
+  const text = jobs(read("msstore-publish.yml"))["build-and-submit-msix"];
+  const blocks = runBlocks(text);
+  assert.ok(blocks.length > 0);
+  for (const block of blocks) {
+    assert.doesNotMatch(block, /\$\{\{\s*inputs\./, block);
+  }
+});
+
+test("npm-publish leaves the latest dist-tag to npm for normal releases", () => {
+  // An explicit `--tag latest` skips npm's own refusal to move `latest` back
+  // to an older version, which a recovery dispatch for an old tag would do.
+  const text = jobs(read("release.yml"))["npm-publish"];
+  assert.doesNotMatch(text, /dist_tag=latest/);
+  assert.doesNotMatch(text, /--tag\s+"?latest/);
+  assert.match(text, /tag_args=\(--tag next\)/);
+});
+
+test("winget-submit stops when the zip no longer holds the file the manifest runs", () => {
+  const text = jobs(read("release.yml"))["winget-submit"];
+  const check = text.indexOf("RelativeFilePath");
+  const submit = text.indexOf("wingetcreate.exe update");
+  assert.ok(check >= 0, "winget-submit must compare the zip with the manifest");
+  assert.ok(check < submit, "the comparison has to come before the submission");
+  assert.match(text, /steps\.layout\.outputs\.matches == 'true'/);
+});
+
 test("crates-publish checks Cargo.toml's version against the tag", () => {
   const text = jobs(read("release.yml"))["crates-publish"];
   assert.match(text, /cargo metadata --no-deps/);

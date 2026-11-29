@@ -223,8 +223,12 @@ jobs:
         run: |
           set -euo pipefail
           version="${RELEASE_TAG#v}"
-          dist_tag=latest
-          case "$version" in *-*) dist_tag=next ;; esac
+          # No --tag for a normal release. npm then sets `latest` itself, and
+          # refuses to move it back to a lower version — a check that naming the
+          # latest tag explicitly would skip, so republishing an old tag by dispatch
+          # would hand that old version to every `npm i -g audioremote`.
+          tag_args=()
+          case "$version" in *-*) tag_args=(--tag next) ;; esac
           publish_once() {
             dir="$1"
             name=$(node -p "require('./$dir/package.json').name")
@@ -232,7 +236,7 @@ jobs:
               echo "already published: $name@$version"
             else
               for attempt in 1 2 3 4 5; do
-                if npm publish "$dir" --access public --provenance --tag "$dist_tag" 2>publish.log; then
+                if npm publish "$dir" --access public --provenance ${tag_args[@]+"${tag_args[@]}"} 2>publish.log; then
                   return 0
                 fi
                 if ! grep -Eqi '429|rate.?limit' publish.log || [[ "$attempt" == 5 ]]; then
@@ -365,8 +369,49 @@ jobs:
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
-      - name: Submit manifest update
+      # `wingetcreate update` swaps the URL and hash and keeps the rest of the
+      # upstream manifest — including which file inside the zip winget runs.
+      # When a release renames that file (v0.2 ships RemoteAudio.exe where v0.1
+      # shipped audioremote.exe), the update would point winget at a file the
+      # zip no longer has. So the newest manifest in winget-pkgs — the one
+      # `update` starts from — is read first; if the zip lacks the file it
+      # names, that version has to be submitted by hand instead
+      # (packaging/winget/SUBMITTING.md).
+      - name: Check the zip still holds the file the manifest runs
+        id: layout
         if: ${{ steps.winget-token.outputs.available == 'true' && steps.channel.outputs.eligible == 'true' }}
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $base = 'repos/microsoft/winget-pkgs/contents/manifests/i/ishizakahiroshi/AudioRemote'
+          $versions = @(gh api $base --jq '.[] | select(.type == "dir") | .name')
+          if ($LASTEXITCODE -ne 0) { throw "cannot list the winget-pkgs manifests" }
+          $latest = $versions | Where-Object { $_ -match '^\d+(\.\d+){1,3}$' } |
+            Sort-Object { [version]$_ } | Select-Object -Last 1
+          if (-not $latest) { throw "no released version in winget-pkgs" }
+          $manifest = (gh api "$base/$latest/ishizakahiroshi.AudioRemote.installer.yaml" `
+            -H 'Accept: application/vnd.github.raw') -join "`n"
+          if ($LASTEXITCODE -ne 0) { throw "cannot read the winget-pkgs installer manifest" }
+          $match = [regex]::Match($manifest, '(?m)^\s*-\s*RelativeFilePath:\s*(\S+)\s*$')
+          if (-not $match.Success) { throw "no RelativeFilePath in the $latest installer manifest" }
+          $expected = $match.Groups[1].Value
+          gh release download "$env:RELEASE_TAG" --repo "$env:GITHUB_REPOSITORY" `
+            --pattern 'audioremote-win32-x64.zip' --dir winget-check
+          if ($LASTEXITCODE -ne 0) { throw "gh release download failed" }
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $zip = [System.IO.Compression.ZipFile]::OpenRead((Resolve-Path winget-check/audioremote-win32-x64.zip).Path)
+          try { $names = @($zip.Entries | ForEach-Object { $_.FullName }) } finally { $zip.Dispose() }
+          if ($names -contains $expected) {
+            "matches=true" >> $env:GITHUB_OUTPUT
+          } else {
+            "matches=false" >> $env:GITHUB_OUTPUT
+            Write-Host "::warning::the release zip holds $($names -join ', ') but the winget-pkgs manifest ($latest) runs $expected. Submit this version by hand (packaging/winget/SUBMITTING.md); winget channel skipped."
+          }
+
+      - name: Submit manifest update
+        if: ${{ steps.winget-token.outputs.available == 'true' && steps.channel.outputs.eligible == 'true' && steps.layout.outputs.matches == 'true' }}
         shell: pwsh
         env:
           VERSION: ${{ steps.channel.outputs.version }}
