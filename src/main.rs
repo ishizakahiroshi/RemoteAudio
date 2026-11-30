@@ -133,7 +133,8 @@ static OWN_CONSOLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBoo
 /// handles at it, so nothing else reads the answers typed there.
 ///
 /// A standard handle the launcher set to a file or a pipe (`setup < answers.txt`)
-/// is kept. A handle onto the launcher's console is replaced: that console is
+/// is kept: saved before the console is swapped and set back afterwards. A
+/// handle onto the launcher's console is replaced: that console is
 /// the one a shell may be reading from too. A debug build is a console program,
 /// already has a console, and the shell waits for it, so nothing changes there.
 #[cfg(windows)]
@@ -175,9 +176,9 @@ fn open_own_console() {
         let keep = slots.map(|(id, _)| match GetStdHandle(id) {
             Ok(handle) if !handle.is_invalid() => {
                 let mut mode = CONSOLE_MODE::default();
-                GetConsoleMode(handle, &mut mode).is_err()
+                GetConsoleMode(handle, &mut mode).is_err().then_some(handle)
             }
-            _ => false,
+            _ => None,
         });
         if attached {
             // One line where the command was typed, so the person knows where
@@ -197,10 +198,9 @@ fn open_own_console() {
         }
         OWN_CONSOLE.store(true, std::sync::atomic::Ordering::Relaxed);
         for ((id, device), keep) in slots.into_iter().zip(keep) {
-            if keep {
-                continue;
-            }
-            if let Some(handle) = open_device(device) {
+            // A redirected handle is put back explicitly rather than trusted
+            // to survive AllocConsole untouched.
+            if let Some(handle) = keep.or_else(|| open_device(device)) {
                 let _ = SetStdHandle(id, handle);
             }
         }
