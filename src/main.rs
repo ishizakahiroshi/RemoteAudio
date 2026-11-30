@@ -48,7 +48,9 @@ fn main() {
     // Must happen before the first `println!`: a release build starts with no
     // console at all, and anything printed before the attach is gone for good.
     #[cfg(windows)]
-    if prints_to_a_terminal(cmd) {
+    if reads_answers_from_a_terminal(cmd) {
+        open_own_console();
+    } else if prints_to_a_terminal(cmd) {
         attach_parent_console();
     }
 
@@ -106,11 +108,126 @@ fn prints_to_a_terminal(cmd: &str) -> bool {
     }
 }
 
+/// Whether `cmd` asks questions and reads the answers typed at a console.
+///
+/// A release build is a GUI-subsystem program, so a shell that starts it from
+/// its prompt does not wait for it: the shell goes straight back to reading the
+/// same console input. Questions asked on the borrowed console would race the
+/// shell for every keystroke — an answer could reach the shell, or land on the
+/// next question, and `setup` would save what it got. Commands that read
+/// answers therefore get a console window of their own
+/// ([`open_own_console`]); the ones that only print keep borrowing the
+/// parent's.
+#[cfg(windows)]
+fn reads_answers_from_a_terminal(cmd: &str) -> bool {
+    matches!(cmd, "setup" | "--setup")
+}
+
+/// Set once [`open_own_console`] has created a console window for this
+/// process. The window disappears with the process, so `setup` waits for Enter
+/// before it ends (see [`end_setup`]).
+#[cfg(windows)]
+static OWN_CONSOLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Give this process a console window of its own and point the standard
+/// handles at it, so nothing else reads the answers typed there.
+///
+/// A standard handle the launcher set to a file or a pipe (`setup < answers.txt`)
+/// is kept. A handle onto the launcher's console is replaced: that console is
+/// the one a shell may be reading from too. A debug build is a console program,
+/// already has a console, and the shell waits for it, so nothing changes there.
+#[cfg(windows)]
+fn open_own_console() {
+    use windows::core::{w, PCWSTR};
+    use windows::Win32::Foundation::{CloseHandle, GENERIC_READ, GENERIC_WRITE, HANDLE};
+    use windows::Win32::Storage::FileSystem::{
+        CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+    };
+    use windows::Win32::System::Console::{
+        AllocConsole, AttachConsole, FreeConsole, GetConsoleMode, GetStdHandle, SetStdHandle,
+        WriteConsoleW, ATTACH_PARENT_PROCESS, CONSOLE_MODE, STD_ERROR_HANDLE, STD_INPUT_HANDLE,
+        STD_OUTPUT_HANDLE,
+    };
+
+    unsafe fn open_device(device: PCWSTR) -> Option<HANDLE> {
+        CreateFileW(
+            device,
+            GENERIC_READ.0 | GENERIC_WRITE.0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            None,
+            OPEN_EXISTING,
+            FILE_ATTRIBUTE_NORMAL,
+            HANDLE::default(),
+        )
+        .ok()
+    }
+
+    let slots = [
+        (STD_INPUT_HANDLE, w!("CONIN$")),
+        (STD_OUTPUT_HANDLE, w!("CONOUT$")),
+        (STD_ERROR_HANDLE, w!("CONOUT$")),
+    ];
+
+    unsafe {
+        // Attached to the launcher's console, a handle onto it answers
+        // GetConsoleMode; a file or a pipe does not.
+        let attached = AttachConsole(ATTACH_PARENT_PROCESS).is_ok();
+        let keep = slots.map(|(id, _)| match GetStdHandle(id) {
+            Ok(handle) if !handle.is_invalid() => {
+                let mut mode = CONSOLE_MODE::default();
+                GetConsoleMode(handle, &mut mode).is_err()
+            }
+            _ => false,
+        });
+        if attached {
+            // One line where the command was typed, so the person knows where
+            // the questions went.
+            if let Some(out) = open_device(w!("CONOUT$")) {
+                let note: Vec<u16> = "\r\nRemoteAudio setup continues in a new window.\r\n"
+                    .encode_utf16()
+                    .collect();
+                let _ = WriteConsoleW(out, &note, None, None);
+                let _ = CloseHandle(out);
+            }
+            let _ = FreeConsole();
+        }
+        if AllocConsole().is_err() {
+            // Already has a console: a debug (console-subsystem) build.
+            return;
+        }
+        OWN_CONSOLE.store(true, std::sync::atomic::Ordering::Relaxed);
+        for ((id, device), keep) in slots.into_iter().zip(keep) {
+            if keep {
+                continue;
+            }
+            if let Some(handle) = open_device(device) {
+                let _ = SetStdHandle(id, handle);
+            }
+        }
+    }
+}
+
+/// Finish `setup` with `code`. In a console window of its own, wait for Enter
+/// first: the window closes with the process, and the last lines (saved or
+/// not, the firewall notice) would vanish before anyone could read them.
+#[cfg(windows)]
+fn end_setup(code: i32) -> ! {
+    use std::io::Write;
+    if OWN_CONSOLE.load(std::sync::atomic::Ordering::Relaxed) {
+        println!();
+        print!("Press Enter to close this window.");
+        std::io::stdout().flush().ok();
+        let _ = read_line();
+    }
+    std::process::exit(code);
+}
+
 /// Borrow the console of whoever launched us, if there is one.
 ///
 /// Deliberately never `AllocConsole`: a window popping up would undo the very
 /// thing `windows_subsystem = "windows"` is here for. Launched from Explorer,
-/// this is a no-op and the command runs silently.
+/// this is a no-op and the command runs silently. The one exception is a
+/// command that reads answers (see [`reads_answers_from_a_terminal`]).
 #[cfg(windows)]
 fn attach_parent_console() {
     use windows::core::{w, PCWSTR};
@@ -716,7 +833,7 @@ fn run_setup() {
         Ok(v) => v,
         Err(e) => {
             eprintln!("cannot load config: {e}");
-            std::process::exit(1);
+            end_setup(1);
         }
     };
 
@@ -828,7 +945,7 @@ fn run_setup() {
 
     if let Err(e) = config::save(&path, &cfg) {
         eprintln!("failed to save config: {e}");
-        std::process::exit(1);
+        end_setup(1);
     }
     println!("Saved. Restart RemoteAudio for changes to take effect.");
 
@@ -840,6 +957,7 @@ fn run_setup() {
             println!("{line}");
         }
     }
+    end_setup(0);
 }
 
 /// What `setup` adds after saving when it moved the port of a server other
@@ -1182,7 +1300,7 @@ fn run_token(_: &[String]) {
 mod tests {
     use super::{
         mask_share_url, mask_token, port_change_firewall_notice, prints_to_a_terminal,
-        sanitize_terminal_text, truncate, DEFAULT_COMMAND,
+        reads_answers_from_a_terminal, sanitize_terminal_text, truncate, DEFAULT_COMMAND,
     };
     use crate::config::Config;
     use std::path::Path;
@@ -1265,6 +1383,35 @@ mod tests {
             "",
         ] {
             assert!(!prints_to_a_terminal(cmd), "{cmd:?} should stay quiet");
+        }
+    }
+
+    #[test]
+    fn only_setup_gets_a_console_window_of_its_own() {
+        // setup reads answers. The shell that started a release (GUI-subsystem)
+        // build does not wait for it and reads the same console input, so the
+        // answers have to come from a console nobody else reads.
+        for cmd in ["setup", "--setup"] {
+            assert!(reads_answers_from_a_terminal(cmd), "{cmd}");
+            assert!(prints_to_a_terminal(cmd), "{cmd}");
+        }
+        // The printing commands keep the parent's console: they only write.
+        for cmd in [
+            "--help",
+            "help",
+            "list",
+            "set",
+            "share",
+            "token",
+            "--install-autostart",
+            "--uninstall-autostart",
+            "sevre",
+            "serve",
+            "supervise",
+            "--firewall-install",
+            "",
+        ] {
+            assert!(!reads_answers_from_a_terminal(cmd), "{cmd:?}");
         }
     }
 

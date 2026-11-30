@@ -140,6 +140,12 @@ RemoteAudio token revoke <name>
 RemoteAudio token revoke --by-value <token>
 ```
 
+`RemoteAudio setup` asks its questions in a console window of its own, which
+closes after you press Enter at the end. The installed `RemoteAudio.exe` has no
+console of its own, so the shell you type the command into goes straight back
+to its prompt; a separate window keeps your answers from reaching the shell
+instead of the wizard.
+
 `token add` and `token revoke` take effect on a **running** server within a
 second — no restart. Everything else in `config.toml` (bind, port,
 `allowed_networks`, `device_sort`, and resident crash recovery) is read once at
