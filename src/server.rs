@@ -339,11 +339,12 @@ async fn status_handler(
         // itself). LAN clients already hold a token and don't need every NIC's
         // URL; withholding them shrinks the token's exposure surface. A request
         // relayed by a reverse proxy on the host is a LAN client too.
-        share_urls: if host_exemption(&state.config, peer.ip(), &headers) {
-            net::build_share_entries(&state.config, state.auth.share_token().as_deref())
-        } else {
-            Vec::new()
-        },
+        share_urls: status_share_urls(
+            &state.config,
+            state.auth.share_token().as_deref(),
+            peer.ip(),
+            &headers,
+        ),
         default_console: pick(|d| d.is_default_console),
         default_multimedia: pick(|d| d.is_default_multimedia),
         default_communications: pick(|d| d.is_default_communications),
@@ -816,6 +817,21 @@ fn host_exemption(config: &Config, peer: IpAddr, headers: &HeaderMap) -> bool {
     config.server.loopback_bypass && is_host_itself(peer, headers)
 }
 
+/// The token-bearing share URLs `/api/status` returns: every one for the host
+/// itself, none for anyone else (see [`host_exemption`]).
+fn status_share_urls(
+    config: &Config,
+    share_token: Option<&str>,
+    peer: IpAddr,
+    headers: &HeaderMap,
+) -> Vec<net::ShareEntry> {
+    if host_exemption(config, peer, headers) {
+        net::build_share_entries(config, share_token)
+    } else {
+        Vec::new()
+    }
+}
+
 /// True if `ip` falls inside any configured network. Unparseable entries are
 /// ignored (treated as non-matching) so one typo can't silently allow-all; the
 /// startup banner reports them so the operator can fix the typo instead.
@@ -1067,6 +1083,27 @@ mod tests {
                 &headers(&[("x-forwarded-for", "192.0.2.44")])
             ));
         }
+    }
+
+    #[test]
+    fn with_loopback_bypass_off_status_leaves_out_the_share_urls() {
+        let peer = "127.0.0.1".parse::<IpAddr>().expect("ip");
+        let token = Some(PROXY_TEST_TOKEN);
+        // One LAN address: one share URL whatever this machine's NICs are.
+        let mut on = Config::default();
+        on.server.bind = "192.0.2.10".to_string();
+        let mut off = on.clone();
+        off.server.loopback_bypass = false;
+
+        let shown = status_share_urls(&on, token, peer, &headers(&[]));
+        assert_eq!(shown.len(), 1, "{shown:?}");
+        assert!(shown[0].url.contains(PROXY_TEST_TOKEN), "{shown:?}");
+
+        // Off: a loopback peer — a client behind the proxy, which also has to
+        // present a valid token to get this far — is not handed URLs that
+        // carry the share token.
+        let hidden = status_share_urls(&off, token, peer, &headers(&[]));
+        assert!(hidden.is_empty(), "{hidden:?}");
     }
 
     // ---- Host allowlist ----------------------------------------------------

@@ -260,7 +260,9 @@ Notes on hand-editing:
   and `allowed_networks`. Set it to `false` when a reverse proxy runs on the
   same machine (see "Plain HTTP, and what that costs"): every loopback request
   then needs the token and is checked against `allowed_networks` like any LAN
-  client, and the Web UI on the host asks for the token once.
+  client, and the Web UI on the host asks for the token once. The Web UI on the
+  host also stops listing the "Open on another machine" share URLs; use
+  `RemoteAudio share` to print them instead.
 - Console / Multimedia / Communications are **always** switched together; there
   is no setting for it (see Non-goals).
 - `tray.auto_restart` applies only to the resident supervisor. Direct
@@ -274,7 +276,7 @@ Device usage history (for `device_sort = "recent"`) is stored separately in `%AP
 - Bearer token authentication required for every **non-loopback** client on all API endpoints; loopback (the host itself) is bypassed. A loopback request that a reverse proxy relayed (it carries a forwarding header such as `X-Forwarded-For`) is not the host itself and needs the token too, and with `loopback_bypass = false` every loopback request does. Tokens are named and individually revocable — `RemoteAudio token add|revoke|list`.
 - **Revocation is immediate.** The running server re-reads the token set when `config.toml` changes (checked at most once a second), so `token revoke` stops a leaked token without a restart. Writes are atomic, so the server never reads a half-saved file.
 - **DNS-rebinding guard**: a request is accepted only when its `Host` header matches loopback or a current LAN IP, so a malicious page whose DNS re-resolves to `127.0.0.1` cannot reach the API. Applies to the Web UI assets as well, not just the API.
-- Optional **allowlist** (`allowed_networks`) refuses non-loopback source IPs outside the listed networks before token checking.
+- Optional **allowlist** (`allowed_networks`) refuses source IPs outside the listed networks before token checking. Loopback (the host itself) is exempt unless `loopback_bypass = false`, which subjects loopback requests to the list as well.
 - **Cross-origin writes are refused.** Because loopback skips the token, any web page could otherwise `fetch()` a device switch at `127.0.0.1` while you browse. State-changing requests must carry `Sec-Fetch-Site: same-origin`/`none` and, when an `Origin` is present, an authority matching the request's `Host`. Non-browser clients (curl, scripts) send neither header and are unaffected. No CORS handler is installed, so cross-origin **reads** stay blocked by the browser.
 - **Framing is refused** (`Content-Security-Policy: frame-ancestors 'none'` + `X-Frame-Options: DENY`), so the token-free loopback UI cannot be used for clickjacking. Every response also carries `X-Content-Type-Options: nosniff` and `Referrer-Policy: no-referrer`.
 - **Tokens are masked in console output.** Resident mode does not print share URLs. Direct `serve` masks existing tokens on startup; only a newly generated first-run token is shown there, while the explicit `RemoteAudio share` command prints full URLs on demand. `token list` masks by default (`--show` to reveal). This keeps live credentials out of scrollback, screen shares and redirected logs.
