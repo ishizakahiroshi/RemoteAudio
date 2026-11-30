@@ -304,7 +304,7 @@ struct StatusBody {
     supervised: bool,
     /// LAN URLs with the token pre-embedded in `#t=` — the Web UI offers these
     /// for one-tap copy under "connect from another machine". Filled in only
-    /// for the host itself (`is_host_itself`), never for a LAN client or a
+    /// for the host itself (`host_exemption`), never for a LAN client or a
     /// request relayed by a proxy. Sorted: physical NICs first, virtual
     /// switches last.
     share_urls: Vec<net::ShareEntry>,
@@ -339,7 +339,7 @@ async fn status_handler(
         // itself). LAN clients already hold a token and don't need every NIC's
         // URL; withholding them shrinks the token's exposure surface. A request
         // relayed by a reverse proxy on the host is a LAN client too.
-        share_urls: if is_host_itself(peer.ip(), &headers) {
+        share_urls: if host_exemption(&state.config, peer.ip(), &headers) {
             net::build_share_entries(&state.config, state.auth.share_token().as_deref())
         } else {
             Vec::new()
@@ -636,7 +636,7 @@ async fn network_guard(
     // locks itself out — but a request a reverse proxy relayed is not the host
     // itself, and its real source is unknown here, so it gets no exemption.
     if !state.config.server.allowed_networks.is_empty()
-        && !is_host_itself(ip, request.headers())
+        && !host_exemption(&state.config, ip, request.headers())
         && !ip_in_networks(ip, &state.config.server.allowed_networks)
     {
         return forbidden("source address not allowed");
@@ -673,7 +673,7 @@ async fn api_middleware(
 
     match authorize(
         state.auth.require_token(),
-        is_host_itself(peer.ip(), request.headers()),
+        host_exemption(&state.config, peer.ip(), request.headers()),
         header,
         |token| state.auth.matches(token),
     ) {
@@ -802,6 +802,18 @@ const FORWARDING_HEADERS: [&str; 6] = [
 /// as any LAN client (bearer token, `allowed_networks`, no share URLs).
 fn is_host_itself(peer: IpAddr, headers: &HeaderMap) -> bool {
     is_loopback(peer) && !FORWARDING_HEADERS.iter().any(|h| headers.contains_key(*h))
+}
+
+/// Whether this request gets the host's exemptions (no bearer token, no
+/// `allowed_networks` check, share URLs).
+///
+/// `server.loopback_bypass = false` takes them away from every request. That
+/// is the setting for a reverse proxy on the host: the forwarding-header check
+/// in [`is_host_itself`] only works when the proxy sends one, and a proxy
+/// configured without it would otherwise hand every LAN client the host's
+/// exemptions.
+fn host_exemption(config: &Config, peer: IpAddr, headers: &HeaderMap) -> bool {
+    config.server.loopback_bypass && is_host_itself(peer, headers)
 }
 
 /// True if `ip` falls inside any configured network. Unparseable entries are
@@ -1031,6 +1043,30 @@ mod tests {
             ip("127.0.0.1"),
             &headers(&[("user-agent", "curl/8")])
         ));
+    }
+
+    #[test]
+    fn turning_loopback_bypass_off_takes_the_host_exemption_away() {
+        let ip = |s: &str| s.parse::<IpAddr>().expect("ip");
+        let on = Config::default();
+        let mut off = Config::default();
+        off.server.loopback_bypass = false;
+
+        assert!(host_exemption(&on, ip("127.0.0.1"), &headers(&[])));
+        assert!(host_exemption(&on, ip("::1"), &headers(&[])));
+        // Off: even a loopback peer without any forwarding header is treated
+        // like a LAN client, so a proxy that sends no such header is covered.
+        assert!(!host_exemption(&off, ip("127.0.0.1"), &headers(&[])));
+        assert!(!host_exemption(&off, ip("::1"), &headers(&[])));
+        // Neither setting ever exempts a LAN peer or a relayed request.
+        for cfg in [&on, &off] {
+            assert!(!host_exemption(cfg, ip("192.0.2.44"), &headers(&[])));
+            assert!(!host_exemption(
+                cfg,
+                ip("127.0.0.1"),
+                &headers(&[("x-forwarded-for", "192.0.2.44")])
+            ));
+        }
     }
 
     // ---- Host allowlist ----------------------------------------------------
@@ -1373,6 +1409,14 @@ mod tests {
     }
 
     async fn spawn_test_server_with(supervised: bool, config: Config) -> SocketAddr {
+        spawn_test_server_with_auth(supervised, config, crate::config::AuthConfig::default()).await
+    }
+
+    async fn spawn_test_server_with_auth(
+        supervised: bool,
+        config: Config,
+        auth: crate::config::AuthConfig,
+    ) -> SocketAddr {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("bind ephemeral port");
@@ -1383,10 +1427,16 @@ mod tests {
             "localhost".to_string(),
             format!("localhost:{}", addr.port()),
         ];
+        let base = test_state(hosts);
+        let auth_path = std::env::temp_dir()
+            .join(format!("audioremote-srv-{}", std::process::id()))
+            // Never written: the token set stays the one passed in.
+            .join("auth-never-written.toml");
         let app = build_router(AppState {
             supervised,
             config: Arc::new(config),
-            ..test_state(hosts)
+            auth: Arc::new(AuthState::new(auth_path, auth)),
+            ..base
         });
         tokio::spawn(async move {
             let _ = axum::serve(
@@ -1626,5 +1676,99 @@ mod tests {
                 .await
                 .expect("join");
         assert!(direct.starts_with("HTTP/1.1 200"), "{direct}");
+    }
+
+    // ---- loopback_bypass = false (behind a proxy that sends no header) ------
+
+    const PROXY_TEST_TOKEN: &str = "ar_live_proxytest";
+
+    fn auth_with_one_token() -> crate::config::AuthConfig {
+        crate::config::AuthConfig {
+            token: None,
+            tokens: vec![crate::config::TokenEntry {
+                name: "proxy".to_string(),
+                token: PROXY_TEST_TOKEN.to_string(),
+                created_at: 0,
+                revoked: false,
+            }],
+            require_token: true,
+        }
+    }
+
+    /// A same-origin POST from loopback with no forwarding header and an
+    /// optional bearer token — what a proxy that adds no header relays, and
+    /// also what the host's own browser sends.
+    fn loopback_post(addr: SocketAddr, path: &str, token: Option<&str>) -> String {
+        let host = format!("127.0.0.1:{}", addr.port());
+        let mut stream = TcpStream::connect(addr).expect("connect");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .expect("read timeout");
+        let auth = token
+            .map(|t| format!("Authorization: Bearer {t}\r\n"))
+            .unwrap_or_default();
+        let raw = format!(
+            "POST {path} HTTP/1.1\r\nHost: {host}\r\n{auth}\
+             Sec-Fetch-Site: same-origin\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        );
+        stream.write_all(raw.as_bytes()).expect("write");
+        let mut buf = Vec::new();
+        stream.read_to_end(&mut buf).expect("read");
+        String::from_utf8_lossy(&buf).to_string()
+    }
+
+    #[tokio::test]
+    async fn with_loopback_bypass_off_loopback_requests_need_the_token() {
+        let mut config = Config::default();
+        config.server.loopback_bypass = false;
+        let addr = spawn_test_server_with_auth(false, config, auth_with_one_token()).await;
+
+        let without =
+            tokio::task::spawn_blocking(move || loopback_post(addr, "/api/restart", None))
+                .await
+                .expect("join");
+        assert!(without.starts_with("HTTP/1.1 401"), "{without}");
+
+        let wrong = tokio::task::spawn_blocking(move || {
+            loopback_post(addr, "/api/restart", Some("ar_live_wrong"))
+        })
+        .await
+        .expect("join");
+        assert!(wrong.starts_with("HTTP/1.1 401"), "{wrong}");
+
+        // With the token it reaches the handler (501: nothing supervises it).
+        let with = tokio::task::spawn_blocking(move || {
+            loopback_post(addr, "/api/restart", Some(PROXY_TEST_TOKEN))
+        })
+        .await
+        .expect("join");
+        assert!(with.starts_with("HTTP/1.1 501"), "{with}");
+    }
+
+    #[tokio::test]
+    async fn with_loopback_bypass_on_the_host_still_needs_no_token() {
+        let addr =
+            spawn_test_server_with_auth(false, Config::default(), auth_with_one_token()).await;
+        let response =
+            tokio::task::spawn_blocking(move || loopback_post(addr, "/api/restart", None))
+                .await
+                .expect("join");
+        assert!(response.starts_with("HTTP/1.1 501"), "{response}");
+    }
+
+    #[tokio::test]
+    async fn with_loopback_bypass_off_allowed_networks_apply_to_loopback() {
+        let mut config = Config::default();
+        config.server.loopback_bypass = false;
+        config.server.allowed_networks = vec!["203.0.113.0/24".to_string()];
+        let addr = spawn_test_server_with(false, config).await;
+
+        let host = format!("127.0.0.1:{}", addr.port());
+        let direct =
+            tokio::task::spawn_blocking(move || request(addr, "GET / HTTP/1.1", Some(&host)))
+                .await
+                .expect("join");
+        assert!(direct.starts_with("HTTP/1.1 403"), "{direct}");
+        assert!(direct.contains("source address not allowed"), "{direct}");
     }
 }
