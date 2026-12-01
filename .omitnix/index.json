@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "generated": {
-    "commit": "d627ff556518203ee764b42771146c86a31c6870",
+    "commit": "506d97bb83383c314675ceb791b92e667282c425",
     "dirty": true,
     "tool": "omitnix 0.1.4",
     "partial": false,
@@ -138,8 +138,8 @@
     "discovery_note": ""
   },
   "coverage": {
-    "discovered": 71,
-    "analyzed": 30,
+    "discovered": 73,
+    "analyzed": 32,
     "unresolved": 1,
     "unknown": 0,
     "unclaimed": 40,
@@ -1168,6 +1168,66 @@
         "summary": {
           "state": "value",
           "value": "Guards on the publishing workflows. They ship code to npm, crates.io and the"
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "none_observed",
+          "value": []
+        }
+      },
+      "unresolved": []
+    },
+    {
+      "path": "test/secrets-scan.test.mjs",
+      "adapter": "tsjs",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "value",
+          "value": "The pre-commit gate (`scripts/secrets-scan.mjs --staged`) has to look at what"
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "none_observed",
+          "value": []
+        }
+      },
+      "unresolved": []
+    },
+    {
+      "path": "test/web-token.test.mjs",
+      "adapter": "tsjs",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "value",
+          "value": "How the Web UI keeps the token it already has when a share link carries a"
         },
         "authentication": {
           "state": "not_configured"

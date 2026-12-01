@@ -12,6 +12,13 @@ const LANG_KEY = "audioremote.lang";
 const app = document.getElementById("app");
 const toastEl = document.getElementById("toast");
 
+/** A token that came in through the URL fragment and that the server has not
+ *  accepted yet, plus the stored token it would replace. The fragment is not
+ *  written to localStorage until a request with it succeeds: an old share link
+ *  (or any page that navigates here with `#t=...`) must not be able to wipe out
+ *  a token that still works. Declared before `state`, whose initialiser sets it. */
+let unconfirmedToken = null;
+
 let state = {
   token: readTokenFromHashOrStorage(),
   status: null,
@@ -81,7 +88,7 @@ function readTokenFromHashOrStorage() {
   const fromUrl = params.get("t");
   if (fromUrl && fromUrl.trim()) {
     const t = fromUrl.trim();
-    localStorage.setItem(TOKEN_KEY, t);
+    if (t !== stored) unconfirmedToken = { token: t, previous: stored };
     const clean = location.pathname + location.search;
     history.replaceState(null, "", clean);
     return t;
@@ -149,12 +156,24 @@ function tOptional(key) {
 
 async function api(path, opts = {}) {
   const headers = new Headers(opts.headers || {});
-  if (state.token) headers.set("authorization", "Bearer " + state.token);
+  const sent = state.token;
+  if (sent) headers.set("authorization", "Bearer " + sent);
   const res = await fetch(path, { ...opts, headers });
   if (res.status === 401) {
-    if (state.token) {
+    // The link's token was refused: fall back to the one that was stored.
+    if (unconfirmedToken && sent === unconfirmedToken.token) {
+      const previous = unconfirmedToken.previous;
+      unconfirmedToken = null;
+      if (state.token === sent) state.token = previous;
+    }
+    // The token changed while this request was in flight (a fallback above, a
+    // parallel poll, or a token the guest just saved). This answer is about
+    // the old one, so try again once with the current one instead.
+    if (state.token && state.token !== sent) return api(path, opts);
+    if (sent) {
       state.token = "";
-      localStorage.removeItem(TOKEN_KEY);
+      // Only forget what was stored if it is the token that just failed.
+      if (localStorage.getItem(TOKEN_KEY) === sent) localStorage.removeItem(TOKEN_KEY);
     }
     // Preserve what the guest has typed so far: re-rendering below rebuilds
     // the entry form from scratch.
@@ -174,6 +193,10 @@ async function api(path, opts = {}) {
       }
     }
     throw new Error("unauthorized");
+  }
+  if (res.ok && unconfirmedToken && sent === unconfirmedToken.token) {
+    unconfirmedToken = null;
+    localStorage.setItem(TOKEN_KEY, sent);
   }
   if (!res.ok) {
     const text = await res.text().catch(() => "");
@@ -270,6 +293,7 @@ async function restartServer() {
 }
 
 function saveToken(tok) {
+  unconfirmedToken = null;
   state.token = tok.trim();
   localStorage.setItem(TOKEN_KEY, state.token);
   state.needsToken = false;
@@ -278,6 +302,7 @@ function saveToken(tok) {
 }
 
 function clearToken() {
+  unconfirmedToken = null;
   state.token = "";
   localStorage.removeItem(TOKEN_KEY);
   state.status = null;

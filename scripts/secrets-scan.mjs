@@ -81,7 +81,7 @@ function isAllowedEmail(matched) {
 // servers.csv のホスト名は引き続き検知されるため、会社との紐付き漏洩は別途捕捉される。
 const ALLOWED_PUBLIC_NAMES = [
   'Nextcloud', // 公開 OSS 製品名
-  'Portal',    // 一般英単語（社内ポータル台帳名の bare variant）
+  'Portal',    // 一般英単語（台帳名の bare variant）
 ];
 
 const BINARY_EXTS = new Set([
@@ -259,7 +259,10 @@ function getFilesByMode(mode) {
   try {
     switch (mode) {
       case 'staged':
-        return gitList(['diff', '--cached', '--name-only', '-z', '--diff-filter=ACM']);
+        // R included: a rename with edits is still new content in the commit.
+        // T included: a symlink replaced by a regular file (or the reverse)
+        // brings new content too, and readStaged reads it from the index.
+        return gitList(['diff', '--cached', '--name-only', '-z', '--diff-filter=ACMRT']);
       case 'files-from-diff':
         return gitList(['diff', '--name-only', '-z', '--diff-filter=ACM', 'HEAD']);
       case 'all-tracked':
@@ -323,9 +326,9 @@ function isSkipFilename(path) {
 
 // === Short-needle boundary rule ===
 // 2 文字以下の watchlist 名は、そのままの部分文字列一致だと乱数めいた文字列に
-// 無数に当たる（実例: YouTube の動画 ID `5vudjnGWFKc` の中の `WF` が kb のアプリ名に
+// 無数に当たる（実例: YouTube の動画 ID `aBcDeFGXYKc` の中の `XY` が kb のアプリ名に
 // 一致して push がブロックされた・2026-08-30）。短い needle は「前後が英数字でない」
-// ときだけ一致させる。実際の言及（`WF の設定` / `（WF）` / 行頭・行末）は引き続き当たり、
+// ときだけ一致させる。実際の言及（`XY の設定` / `（XY）` / 行頭・行末）は引き続き当たり、
 // 検知の網は落ちない。3 文字以上は従来どおり素の部分文字列一致。
 const SHORT_NEEDLE_MAX = 2;
 const ALNUM = /[A-Za-z0-9]/;
@@ -343,21 +346,42 @@ function matchesNeedle(line, needle) {
   }
 }
 
-function scanFile(path, needleMap, structuralPatterns) {
-  if (!existsSync(path)) return [];
+// Size and text of a file as it will be committed: the blob in the index.
+// The working tree copy can differ (edited after `git add`, or partly staged
+// with `git add -p`), and the commit takes the index, not the working tree.
+function readStaged(path) {
+  let size;
+  try {
+    size = Number(execFileSync('git', ['cat-file', '-s', `:${path}`], { encoding: 'utf8' }).trim());
+  } catch { return null; }
+  if (size > MAX_FILE_SIZE) return { size, content: null };
+  const content = execFileSync('git', ['show', `:${path}`], {
+    encoding: 'utf8',
+    maxBuffer: MAX_FILE_SIZE * 2,
+  });
+  return { size, content };
+}
+
+function readWorkingTree(path) {
+  if (!existsSync(path)) return null;
   let stat;
-  try { stat = statSync(path); } catch { return []; }
-  if (!stat.isFile()) return [];
-  if (stat.size > MAX_FILE_SIZE) {
+  try { stat = statSync(path); } catch { return null; }
+  if (!stat.isFile()) return null;
+  if (stat.size > MAX_FILE_SIZE) return { size: stat.size, content: null };
+  try { return { size: stat.size, content: readFileSync(path, 'utf8') }; } catch { return null; }
+}
+
+function scanFile(path, needleMap, structuralPatterns, source = 'worktree') {
+  const file = source === 'index' ? readStaged(path) : readWorkingTree(path);
+  if (!file) return [];
+  if (file.content === null) {
     // 無音でスキップすると「scanned N件」に数だけ入り、走査済みに見えて
     // しまう。1MB超のファイルへ秘密を置けばゲートを素通りできてしまうため、
     // 少なくとも気づけるようにstderrへ出す（ブロック挙動は変えない）。
-    console.error(`WARN: skipped ${path} (${stat.size} bytes > ${MAX_FILE_SIZE}) — too large to scan for secrets`);
+    console.error(`WARN: skipped ${path} (${file.size} bytes > ${MAX_FILE_SIZE}) — too large to scan for secrets`);
     return [];
   }
-
-  let content;
-  try { content = readFileSync(path, 'utf8'); } catch { return []; }
+  const content = file.content;
 
   const hits = [];
   const lines = content.split('\n');
@@ -528,9 +552,11 @@ function main() {
   const allFiles = getFilesByMode(args.mode);
   const filesToScan = allFiles.filter(f => !isExempt(f) && !isBinary(f) && !isSkipFilename(f));
 
+  // --staged reads the index: that is what the commit will contain.
+  const source = args.mode === 'staged' ? 'index' : 'worktree';
   const allHits = [];
   for (const file of filesToScan) {
-    const hits = scanFile(file, needleMap, structuralPatterns);
+    const hits = scanFile(file, needleMap, structuralPatterns, source);
     allHits.push(...hits);
   }
 
