@@ -48,7 +48,9 @@ fn main() {
     // Must happen before the first `println!`: a release build starts with no
     // console at all, and anything printed before the attach is gone for good.
     #[cfg(windows)]
-    if prints_to_a_terminal(cmd) {
+    if reads_answers_from_a_terminal(cmd) {
+        open_own_console();
+    } else if prints_to_a_terminal(cmd) {
         attach_parent_console();
     }
 
@@ -106,11 +108,126 @@ fn prints_to_a_terminal(cmd: &str) -> bool {
     }
 }
 
+/// Whether `cmd` asks questions and reads the answers typed at a console.
+///
+/// A release build is a GUI-subsystem program, so a shell that starts it from
+/// its prompt does not wait for it: the shell goes straight back to reading the
+/// same console input. Questions asked on the borrowed console would race the
+/// shell for every keystroke — an answer could reach the shell, or land on the
+/// next question, and `setup` would save what it got. Commands that read
+/// answers therefore get a console window of their own
+/// ([`open_own_console`]); the ones that only print keep borrowing the
+/// parent's.
+#[cfg(windows)]
+fn reads_answers_from_a_terminal(cmd: &str) -> bool {
+    matches!(cmd, "setup" | "--setup")
+}
+
+/// Set once [`open_own_console`] has created a console window for this
+/// process. The window disappears with the process, so `setup` waits for Enter
+/// before it ends (see [`end_setup`]).
+#[cfg(windows)]
+static OWN_CONSOLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Give this process a console window of its own and point the standard
+/// handles at it, so nothing else reads the answers typed there.
+///
+/// A standard handle the launcher set to a file or a pipe (`setup < answers.txt`)
+/// is kept: saved before the console is swapped and set back afterwards. A
+/// handle onto the launcher's console is replaced: that console is
+/// the one a shell may be reading from too. A debug build is a console program,
+/// already has a console, and the shell waits for it, so nothing changes there.
+#[cfg(windows)]
+fn open_own_console() {
+    use windows::core::{w, PCWSTR};
+    use windows::Win32::Foundation::{CloseHandle, GENERIC_READ, GENERIC_WRITE, HANDLE};
+    use windows::Win32::Storage::FileSystem::{
+        CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+    };
+    use windows::Win32::System::Console::{
+        AllocConsole, AttachConsole, FreeConsole, GetConsoleMode, GetStdHandle, SetStdHandle,
+        WriteConsoleW, ATTACH_PARENT_PROCESS, CONSOLE_MODE, STD_ERROR_HANDLE, STD_INPUT_HANDLE,
+        STD_OUTPUT_HANDLE,
+    };
+
+    unsafe fn open_device(device: PCWSTR) -> Option<HANDLE> {
+        CreateFileW(
+            device,
+            GENERIC_READ.0 | GENERIC_WRITE.0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            None,
+            OPEN_EXISTING,
+            FILE_ATTRIBUTE_NORMAL,
+            HANDLE::default(),
+        )
+        .ok()
+    }
+
+    let slots = [
+        (STD_INPUT_HANDLE, w!("CONIN$")),
+        (STD_OUTPUT_HANDLE, w!("CONOUT$")),
+        (STD_ERROR_HANDLE, w!("CONOUT$")),
+    ];
+
+    unsafe {
+        // Attached to the launcher's console, a handle onto it answers
+        // GetConsoleMode; a file or a pipe does not.
+        let attached = AttachConsole(ATTACH_PARENT_PROCESS).is_ok();
+        let keep = slots.map(|(id, _)| match GetStdHandle(id) {
+            Ok(handle) if !handle.is_invalid() => {
+                let mut mode = CONSOLE_MODE::default();
+                GetConsoleMode(handle, &mut mode).is_err().then_some(handle)
+            }
+            _ => None,
+        });
+        if attached {
+            // One line where the command was typed, so the person knows where
+            // the questions went.
+            if let Some(out) = open_device(w!("CONOUT$")) {
+                let note: Vec<u16> = "\r\nRemoteAudio setup continues in a new window.\r\n"
+                    .encode_utf16()
+                    .collect();
+                let _ = WriteConsoleW(out, &note, None, None);
+                let _ = CloseHandle(out);
+            }
+            let _ = FreeConsole();
+        }
+        if AllocConsole().is_err() {
+            // Already has a console: a debug (console-subsystem) build.
+            return;
+        }
+        OWN_CONSOLE.store(true, std::sync::atomic::Ordering::Relaxed);
+        for ((id, device), keep) in slots.into_iter().zip(keep) {
+            // A redirected handle is put back explicitly rather than trusted
+            // to survive AllocConsole untouched.
+            if let Some(handle) = keep.or_else(|| open_device(device)) {
+                let _ = SetStdHandle(id, handle);
+            }
+        }
+    }
+}
+
+/// Finish `setup` with `code`. In a console window of its own, wait for Enter
+/// first: the window closes with the process, and the last lines (saved or
+/// not, the firewall notice) would vanish before anyone could read them.
+#[cfg(windows)]
+fn end_setup(code: i32) -> ! {
+    use std::io::Write;
+    if OWN_CONSOLE.load(std::sync::atomic::Ordering::Relaxed) {
+        println!();
+        print!("Press Enter to close this window.");
+        std::io::stdout().flush().ok();
+        let _ = read_line();
+    }
+    std::process::exit(code);
+}
+
 /// Borrow the console of whoever launched us, if there is one.
 ///
 /// Deliberately never `AllocConsole`: a window popping up would undo the very
 /// thing `windows_subsystem = "windows"` is here for. Launched from Explorer,
-/// this is a no-op and the command runs silently.
+/// this is a no-op and the command runs silently. The one exception is a
+/// command that reads answers (see [`reads_answers_from_a_terminal`]).
 #[cfg(windows)]
 fn attach_parent_console() {
     use windows::core::{w, PCWSTR};
@@ -386,17 +503,15 @@ fn run_serve(no_open: bool) {
         }
     };
 
-    let history_state = match history::load(&history_path) {
-        Ok(h) => h,
-        Err(e) => {
-            eprintln!(
-                "[warn] cannot load history at {}: {} (starting empty)",
-                history_path.display(),
-                e
-            );
-            history::History::default()
-        }
-    };
+    let (history_state, history_error) = history::load_or_keep(&history_path);
+    if let Some(e) = history_error {
+        eprintln!(
+            "[warn] cannot load history at {}: {} (starting empty; the file is left \
+             untouched until a later start can read it)",
+            history_path.display(),
+            e
+        );
+    }
 
     // Resolve bind + port before the runtime starts: a hand-edited `bind = "::1"`
     // or `port = 0` used to surface as an opaque parse failure (or, worse, an
@@ -430,7 +545,10 @@ fn run_serve(no_open: bool) {
         open_url(&host_url);
     }
 
-    let allowed_hosts = net::build_allowed_hosts(&cfg);
+    let allowed_hosts = {
+        let cfg = cfg.clone();
+        server::HostAllowlist::new(move || net::build_allowed_hosts(&cfg))
+    };
     // Tokens are the one setting that must not be a startup snapshot: the CLI
     // edits config.toml from another process, and a revoke has to take effect
     // without a restart.
@@ -562,6 +680,12 @@ fn print_startup_banner(
             println!("            OPEN to every machine that can reach this host. Set");
             println!("            require_token = true (or bind = 127.0.0.1) unless intentional.");
         }
+        if net::ipv6_wildcard_bind(cfg) {
+            println!();
+            println!("  [WARNING] bind = \"::\" answers over IPv6 only on Windows, so machines");
+            println!("            using this host's IPv4 address cannot connect, and no share URL");
+            println!("            is offered. Use bind = \"0.0.0.0\" for LAN access.");
+        }
         if generated {
             println!();
             println!("  [firewall] Windows may prompt to allow Remote Audio on the LAN — pick");
@@ -621,10 +745,14 @@ fn print_startup_banner(
 /// apart in `token list`, not enough to authenticate with.
 #[cfg(windows)]
 fn mask_token(token: &str) -> String {
+    // The ends shown take 16 characters. A token is only shortened this way when
+    // at least 32 characters stay hidden; a generated one (56) always qualifies.
+    const SHOWN: usize = 12 + 4;
+    const MIN_HIDDEN: usize = 32;
     let chars: Vec<char> = token.chars().collect();
-    if chars.len() <= 16 {
-        // Too short to reveal a prefix and a suffix without giving away most of
-        // it — a hand-added token can be any length.
+    if chars.len() < SHOWN + MIN_HIDDEN {
+        // Too short to reveal a prefix and a suffix without giving away too much
+        // of it — a hand-added token can be any length.
         return "…".to_string();
     }
     let head: String = chars[..12].iter().collect();
@@ -659,6 +787,11 @@ fn run_share() {
             "LAN is disabled (bind = {}). Run `RemoteAudio setup` to enable it.",
             cfg.server.bind
         );
+        return;
+    }
+    if net::ipv6_wildcard_bind(&cfg) {
+        println!("bind = \"::\" answers over IPv6 only on Windows, so there is no IPv4 URL to");
+        println!("share. Set bind = \"0.0.0.0\" in config.toml for LAN access.");
         return;
     }
     let entries = net::build_share_entries(&cfg, cfg.share_token());
@@ -700,7 +833,7 @@ fn run_setup() {
         Ok(v) => v,
         Err(e) => {
             eprintln!("cannot load config: {e}");
-            std::process::exit(1);
+            end_setup(1);
         }
     };
 
@@ -773,6 +906,7 @@ fn run_setup() {
     println!();
 
     // Port
+    let old_port = cfg.server.port;
     println!("4) Port  (currently: {})", cfg.server.port);
     print!("   Change? [y/N]: ");
     std::io::stdout().flush().ok();
@@ -811,9 +945,56 @@ fn run_setup() {
 
     if let Err(e) = config::save(&path, &cfg) {
         eprintln!("failed to save config: {e}");
-        std::process::exit(1);
+        end_setup(1);
     }
     println!("Saved. Restart RemoteAudio for changes to take effect.");
+
+    let exe = std::env::current_exe().unwrap_or_else(|_| "RemoteAudio.exe".into());
+    let notice = port_change_firewall_notice(old_port, &cfg, autostart::packaged(), &exe);
+    if !notice.is_empty() {
+        println!();
+        for line in notice {
+            println!("{line}");
+        }
+    }
+    end_setup(0);
+}
+
+/// What `setup` adds after saving when it moved the port of a server other
+/// machines are meant to reach. The inbound firewall rule names a port, so the
+/// one added earlier (by `--install-autostart`, or the Store package's own) no
+/// longer covers the new one and the LAN goes quiet with no visible reason.
+/// Empty when nothing needs doing.
+#[cfg(windows)]
+fn port_change_firewall_notice(
+    old_port: u16,
+    cfg: &config::Config,
+    packaged: bool,
+    exe: &std::path::Path,
+) -> Vec<String> {
+    let port = cfg.server.port;
+    if port == old_port || !cfg.lan_exposed() {
+        return Vec::new();
+    }
+    if packaged {
+        if port == autostart::PACKAGED_FIREWALL_PORT {
+            return Vec::new();
+        }
+        return vec![
+            format!(
+                "Firewall: the package only opens TCP {}. Other machines cannot reach port {port}",
+                autostart::PACKAGED_FIREWALL_PORT
+            ),
+            "until this rule is added once from an elevated prompt:".to_string(),
+            format!("  {}", autostart::firewall_command_hint(None, port)),
+        ];
+    }
+    vec![
+        format!("Firewall: an inbound rule added for port {old_port} does not cover port {port}."),
+        "Run `RemoteAudio --install-autostart` again to move it, or add the rule".to_string(),
+        "from an elevated prompt:".to_string(),
+        format!("  {}", autostart::firewall_command_hint(Some(exe), port)),
+    ]
 }
 
 #[cfg(windows)]
@@ -1118,9 +1299,52 @@ fn run_token(_: &[String]) {
 #[cfg(all(test, windows))]
 mod tests {
     use super::{
-        mask_share_url, mask_token, prints_to_a_terminal, sanitize_terminal_text, truncate,
-        DEFAULT_COMMAND,
+        mask_share_url, mask_token, port_change_firewall_notice, prints_to_a_terminal,
+        reads_answers_from_a_terminal, sanitize_terminal_text, truncate, DEFAULT_COMMAND,
     };
+    use crate::config::Config;
+    use std::path::Path;
+
+    fn cfg(bind: &str, port: u16) -> Config {
+        let mut c = Config::default();
+        c.server.bind = bind.to_string();
+        c.server.port = port;
+        c
+    }
+
+    #[test]
+    fn setup_says_nothing_about_the_firewall_when_the_port_stays() {
+        let exe = Path::new(r"C:\Tools\RemoteAudio.exe");
+        assert!(port_change_firewall_notice(17650, &cfg("0.0.0.0", 17650), false, exe).is_empty());
+        // Host-only: nothing on the LAN needs the inbound rule.
+        assert!(
+            port_change_firewall_notice(17650, &cfg("127.0.0.1", 18000), false, exe).is_empty()
+        );
+        // The Store package's own rule covers the default port.
+        assert!(port_change_firewall_notice(18000, &cfg("0.0.0.0", 17650), true, exe).is_empty());
+    }
+
+    #[test]
+    fn setup_tells_a_portable_install_how_to_move_the_firewall_rule() {
+        let exe = Path::new(r"C:\Tools\RemoteAudio.exe");
+        let text =
+            port_change_firewall_notice(17650, &cfg("0.0.0.0", 18000), false, exe).join("\n");
+        assert!(text.contains("--install-autostart"), "{text}");
+        assert!(text.contains("localport=18000"), "{text}");
+        assert!(
+            text.contains(r#"program="C:\Tools\RemoteAudio.exe""#),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn setup_tells_a_store_install_which_rule_to_add() {
+        let exe = Path::new(r"C:\Tools\RemoteAudio.exe");
+        let text = port_change_firewall_notice(17650, &cfg("0.0.0.0", 18000), true, exe).join("\n");
+        assert!(text.contains("localport=18000"), "{text}");
+        assert!(!text.contains("program="), "{text}");
+        assert!(!text.contains("--install-autostart"), "{text}");
+    }
 
     #[test]
     fn a_bare_launch_starts_the_resident_supervisor() {
@@ -1163,6 +1387,35 @@ mod tests {
     }
 
     #[test]
+    fn only_setup_gets_a_console_window_of_its_own() {
+        // setup reads answers. The shell that started a release (GUI-subsystem)
+        // build does not wait for it and reads the same console input, so the
+        // answers have to come from a console nobody else reads.
+        for cmd in ["setup", "--setup"] {
+            assert!(reads_answers_from_a_terminal(cmd), "{cmd}");
+            assert!(prints_to_a_terminal(cmd), "{cmd}");
+        }
+        // The printing commands keep the parent's console: they only write.
+        for cmd in [
+            "--help",
+            "help",
+            "list",
+            "set",
+            "share",
+            "token",
+            "--install-autostart",
+            "--uninstall-autostart",
+            "sevre",
+            "serve",
+            "supervise",
+            "--firewall-install",
+            "",
+        ] {
+            assert!(!reads_answers_from_a_terminal(cmd), "{cmd:?}");
+        }
+    }
+
+    #[test]
     fn mask_token_keeps_the_prefix_and_hides_the_secret() {
         let token = "ar_live_0123456789abcdef0123456789abcdef0123456789abcdef";
         let masked = mask_token(token);
@@ -1179,8 +1432,21 @@ mod tests {
     }
 
     #[test]
+    fn mask_token_hides_hand_written_tokens_that_are_not_long_enough() {
+        // Showing 16 characters of a 17–47 character token leaves too little
+        // hidden. Only a token with at least 32 hidden characters shows its ends.
+        for len in [17, 20, 28, 40, 47] {
+            let token: String = "0123456789abcdef".chars().cycle().take(len).collect();
+            assert_eq!(mask_token(&token), "…", "length {len}");
+        }
+        let token: String = "0123456789abcdef".chars().cycle().take(48).collect();
+        assert_eq!(mask_token(&token), "0123456789ab…cdef");
+    }
+
+    #[test]
     fn mask_share_url_hides_only_the_fragment() {
-        let url = "http://203.0.113.5:17650/#t=ar_live_0123456789abcdef0123456789abcdef";
+        let url =
+            "http://203.0.113.5:17650/#t=ar_live_0123456789abcdef0123456789abcdef0123456789abcdef";
         let masked = mask_share_url(url);
         assert!(masked.starts_with("http://203.0.113.5:17650/#t=ar_live_0123…"));
         assert!(!masked.contains("89abcdef0123456789"));

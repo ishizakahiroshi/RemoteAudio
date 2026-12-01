@@ -10,9 +10,10 @@
 // users after publish.
 
 import { spawnSync } from "node:child_process";
+import { realpathSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 
 const require = createRequire(import.meta.url);
 
@@ -90,9 +91,19 @@ export function main(argv = process.argv.slice(2)) {
   return result.status ?? 2;
 }
 
-const invokedDirectly =
-  process.argv[1] !== undefined &&
-  import.meta.url === pathToFileURL(process.argv[1]).href;
-if (invokedDirectly) {
+/** Whether node was started on this file, rather than it being imported.
+ *
+ *  Compared by real path: Node resolves the main module through symlinks and
+ *  junctions, so `import.meta.url` names the real file while `argv[1]` keeps
+ *  the linked path that `npm link` or a junction-based node_modules hands it. */
+function invokedDirectly() {
+  if (process.argv[1] === undefined) return false;
+  try {
+    return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+}
+if (invokedDirectly()) {
   process.exit(main());
 }

@@ -140,6 +140,12 @@ RemoteAudio token revoke <name>
 RemoteAudio token revoke --by-value <token>
 ```
 
+`RemoteAudio setup` asks its questions in a console window of its own, which
+closes after you press Enter at the end. The installed `RemoteAudio.exe` has no
+console of its own, so the shell you type the command into goes straight back
+to its prompt; a separate window keeps your answers from reaching the shell
+instead of the wizard.
+
 `token add` and `token revoke` take effect on a **running** server within a
 second — no restart. Everything else in `config.toml` (bind, port,
 `allowed_networks`, `device_sort`, and resident crash recovery) is read once at
@@ -151,10 +157,10 @@ recovery off.
 
 ## Volume and mute
 
-Open the built-in Web UI from the host or a LAN client. The master-volume panel
+Open the built-in Web UI from the host or a LAN client. The master-volume control
 uses the current default **Multimedia** render endpoint and provides a 0–100%
 slider plus mute/unmute. Changes made in Windows are picked up by the Web UI's
-three-second refresh, and switching the output device refreshes the panel for
+three-second refresh, and switching the output device refreshes the control for
 the new endpoint.
 
 The same state is available through the authenticated HTTP API:
@@ -222,6 +228,7 @@ Config lives at `%APPDATA%\audioremote\config.toml` (created automatically on fi
 bind = "0.0.0.0"     # LAN-exposed by default; "127.0.0.1" to lock to this host
 port = 17650
 allowed_networks = []   # optional allowlist: ["203.0.113.0/24", "198.51.100.5"]; empty = any
+loopback_bypass = true  # false when a reverse proxy on this host forwards to the server
 
 [auth]
 require_token = true
@@ -249,6 +256,13 @@ Notes on hand-editing:
   (`"203.0.113.20"`, treated as a single host). Entries that parse as neither
   match nothing — the startup banner names them so a typo does not read as "the
   server ignores my LAN".
+- `loopback_bypass` (default `true`) lets the host's own browser skip the token
+  and `allowed_networks`. Set it to `false` when a reverse proxy runs on the
+  same machine (see "Plain HTTP, and what that costs"): every loopback request
+  then needs the token and is checked against `allowed_networks` like any LAN
+  client, and the Web UI on the host asks for the token once. The Web UI on the
+  host also stops listing the "Open on another machine" share URLs; use
+  `RemoteAudio share` to print them instead.
 - Console / Multimedia / Communications are **always** switched together; there
   is no setting for it (see Non-goals).
 - `tray.auto_restart` applies only to the resident supervisor. Direct
@@ -259,10 +273,10 @@ Device usage history (for `device_sort = "recent"`) is stored separately in `%AP
 ## Security posture
 
 - **Exposed to the LAN by default** (`bind = "0.0.0.0"`). The Windows Firewall prompt on first run is the outer gate; the bearer token is the inner gate. Lock down with `RemoteAudio setup` (bind `127.0.0.1`) if you don't want remote control.
-- Bearer token authentication required for every **non-loopback** client on all API endpoints; loopback (the host itself) is bypassed. Tokens are named and individually revocable — `RemoteAudio token add|revoke|list`.
+- Bearer token authentication required for every **non-loopback** client on all API endpoints; loopback (the host itself) is bypassed. A loopback request that a reverse proxy relayed (it carries a forwarding header such as `X-Forwarded-For`) is not the host itself and needs the token too, and with `loopback_bypass = false` every loopback request does. Tokens are named and individually revocable — `RemoteAudio token add|revoke|list`.
 - **Revocation is immediate.** The running server re-reads the token set when `config.toml` changes (checked at most once a second), so `token revoke` stops a leaked token without a restart. Writes are atomic, so the server never reads a half-saved file.
 - **DNS-rebinding guard**: a request is accepted only when its `Host` header matches loopback or a current LAN IP, so a malicious page whose DNS re-resolves to `127.0.0.1` cannot reach the API. Applies to the Web UI assets as well, not just the API.
-- Optional **allowlist** (`allowed_networks`) refuses non-loopback source IPs outside the listed networks before token checking.
+- Optional **allowlist** (`allowed_networks`) refuses source IPs outside the listed networks before token checking. Loopback (the host itself) is exempt unless `loopback_bypass = false`, which subjects loopback requests to the list as well.
 - **Cross-origin writes are refused.** Because loopback skips the token, any web page could otherwise `fetch()` a device switch at `127.0.0.1` while you browse. State-changing requests must carry `Sec-Fetch-Site: same-origin`/`none` and, when an `Origin` is present, an authority matching the request's `Host`. Non-browser clients (curl, scripts) send neither header and are unaffected. No CORS handler is installed, so cross-origin **reads** stay blocked by the browser.
 - **Framing is refused** (`Content-Security-Policy: frame-ancestors 'none'` + `X-Frame-Options: DENY`), so the token-free loopback UI cannot be used for clickjacking. Every response also carries `X-Content-Type-Options: nosniff` and `Referrer-Policy: no-referrer`.
 - **Tokens are masked in console output.** Resident mode does not print share URLs. Direct `serve` masks existing tokens on startup; only a newly generated first-run token is shown there, while the explicit `RemoteAudio share` command prints full URLs on demand. `token list` masks by default (`--show` to reveal). This keeps live credentials out of scrollback, screen shares and redirected logs.
@@ -294,6 +308,25 @@ revoke it. Accordingly:
   `Host`. A browser old enough to omit that header would need `Origin` rewritten to
   match as well; a first-class "trusted hostname" setting remains deferred and is
   not scheduled for a specific milestone.
+- **Turn the loopback exemption off: set `loopback_bypass = false` under
+  `[server]` in `config.toml` and restart.** Every client behind the proxy reaches
+  the server from `127.0.0.1`, the same address as the host's own browser. With the
+  setting off, every request needs the bearer token whatever the proxy sends: open
+  `https://<proxy>/#t=<token>` once on each device (`RemoteAudio token list --show`
+  prints the token), including the browser on the host itself. Required for any
+  proxy setup; without it, LAN clients behind a proxy that adds no forwarding
+  header can switch devices and change the volume without a token.
+- **Also have the proxy mark what it relays.** Caddy's `reverse_proxy` adds
+  `X-Forwarded-For` on its own; in nginx add
+  `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`. A request carrying
+  `Forwarded`, `X-Forwarded-For`, `X-Forwarded-Host`, `X-Forwarded-Proto`,
+  `X-Real-IP` or `Via` is always treated as a LAN client (token required, no share
+  URLs), even with `loopback_bypass = true` — a second line of defence, not a
+  substitute for the setting.
+- Behind a proxy the server only sees the proxy's address, so restrict sources at
+  the proxy and leave `allowed_networks` empty: when it is set, relayed requests
+  (and, with `loopback_bypass = false`, every request from the proxy) are refused
+  like any other address outside the list.
 - Automatic HTTPS provisioning (mkcert, self-signed helpers) stays out of scope
   see Non-goals.
 

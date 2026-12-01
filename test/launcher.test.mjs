@@ -7,6 +7,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmdirSync, symlinkSync, unlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -112,6 +114,26 @@ test("arguments are forwarded to the native binary verbatim", () => {
   );
   assert.equal(result.status, 0);
   assert.equal(result.stdout, "serve|--no-open");
+});
+
+test("the launcher runs when reached through a linked folder", () => {
+  // `npm link`, a global install from a local folder, and package managers
+  // that lay out node_modules with junctions all start the launcher from a
+  // path that is not its real one.
+  const scratch = mkdtempSync(join(tmpdir(), "audioremote-launcher-"));
+  const linked = join(scratch, "bin");
+  symlinkSync(dirname(launcher), linked, "junction");
+  try {
+    const result = spawnSync(process.execPath, [join(linked, "audioremote.js"), "-e", "process.exit(7)"], {
+      encoding: "utf8",
+      env: { ...process.env, AUDIOREMOTE_BINARY_PATH: process.execPath },
+    });
+    assert.equal(result.status, 7, result.stderr);
+  } finally {
+    // Remove the link itself, never what it points at.
+    unlinkSync(linked);
+    rmdirSync(scratch);
+  }
 });
 
 test("a binary that cannot be started exits 2 with an explanation", () => {

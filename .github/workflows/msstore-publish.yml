@@ -42,12 +42,34 @@ jobs:
     name: Build MSIX from the released exe and submit
     runs-on: windows-latest
     environment: store-publish
+    # Scripts read the tag from here, never as `${{ inputs.tag }}` in their
+    # text: an expression is pasted into the script before it runs, so an input
+    # could otherwise become code.
+    env:
+      RELEASE_TAG: ${{ inputs.tag }}
 
     steps:
+      - name: Validate release tag
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.-]+)?$ ]]
+
+      # Fully qualified: a bare name resolves to a branch of the same name first,
+      # and branches are not protected the way release tags are.
       - name: Checkout the tag
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.tag }}
+          ref: refs/tags/${{ inputs.tag }}
+          persist-credentials: false
+
+      - name: Verify the checkout is the release tag commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          head=$(git rev-parse HEAD)
+          tagged=$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")
+          test "$head" = "$tagged"
 
       # The published archive is the single source of truth, exactly as the
       # winget and npm channels treat it. Rebuilding here would produce a second
@@ -60,7 +82,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           New-Item -ItemType Directory -Force -Path canonical, target/release | Out-Null
-          gh release download "${{ inputs.tag }}" `
+          gh release download "$env:RELEASE_TAG" `
             --pattern 'audioremote-win32-x64.zip' --pattern 'SHA256SUMS.txt' `
             --dir canonical
           if ($LASTEXITCODE -ne 0) { throw "gh release download failed" }
@@ -86,7 +108,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $cargo = (Get-Content Cargo.toml | Select-String '^version\s*=\s*"(.+)"').Matches[0].Groups[1].Value
-          $tag = "${{ inputs.tag }}" -replace '^v', ''
+          $tag = $env:RELEASE_TAG -replace '^v', ''
           if ($cargo -ne $tag) { throw "tag $tag does not match Cargo.toml version $cargo" }
           Write-Host "Version: $cargo"
 

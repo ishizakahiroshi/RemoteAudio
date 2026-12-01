@@ -62,8 +62,20 @@ pub struct ServerConfig {
     /// any source address (only the bearer token gates non-loopback clients).
     /// When non-empty, a **non-loopback** peer whose IP is outside every listed
     /// network is refused (403) before token checking. Loopback is always
-    /// allowed so the host itself never locks out.
+    /// allowed so the host itself never locks out (unless `loopback_bypass` is
+    /// turned off).
     pub allowed_networks: Vec<String>,
+    /// Treat a loopback peer (127.0.0.1 / ::1) as the host itself: no bearer
+    /// token, no `allowed_networks` check, share URLs in `/api/status`.
+    ///
+    /// Turn this off when a reverse proxy (nginx, Caddy, ...) on the same host
+    /// forwards to RemoteAudio. Every client behind the proxy then arrives from
+    /// loopback, and a forwarding header is the only other thing that tells
+    /// them apart from the host's own browser — a proxy that does not send one
+    /// would otherwise let every LAN client in without a token. With this off,
+    /// loopback requests need the token like any other client (the host's own
+    /// browser enters it once).
+    pub loopback_bypass: bool,
 }
 
 impl Default for ServerConfig {
@@ -76,6 +88,7 @@ impl Default for ServerConfig {
             bind: "0.0.0.0".to_string(),
             port: 17650,
             allowed_networks: Vec::new(),
+            loopback_bypass: true,
         }
     }
 }
@@ -578,6 +591,18 @@ mod tests {
         assert!(Config::default().tray.auto_restart);
         let parsed: Config = toml::from_str("[tray]\n").expect("config with omitted recovery flag");
         assert!(parsed.tray.auto_restart);
+    }
+
+    #[test]
+    fn loopback_bypass_defaults_to_on_and_can_be_turned_off() {
+        assert!(Config::default().server.loopback_bypass);
+        // A file written before the setting existed keeps today's behaviour.
+        let kept: Config =
+            toml::from_str("[server]\nbind = \"127.0.0.1\"\n").expect("config without the key");
+        assert!(kept.server.loopback_bypass);
+        let off: Config =
+            toml::from_str("[server]\nloopback_bypass = false\n").expect("config with the key off");
+        assert!(!off.server.loopback_bypass);
     }
 
     // ---- bind / port boundaries (AR-AUD-10) --------------------------------

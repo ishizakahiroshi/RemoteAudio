@@ -79,6 +79,29 @@ Add a repository secret so the release workflow can take over:
 The workflow skips the winget channel entirely when the secret is absent, so
 releases keep working until you add it.
 
+## When the exe inside the zip is renamed (v0.2)
+
+`wingetcreate update` changes the URL and the hash and keeps everything else
+from the newest manifest in winget-pkgs — including `NestedInstallerFiles`,
+which names the file winget runs from the zip. v0.1.0 shipped
+`audioremote.exe`; v0.2 ships `RemoteAudio.exe`. An automatic update would
+point winget at a file the zip no longer has.
+
+The `winget-submit` job checks this first: when the zip lacks the file the
+newest winget-pkgs manifest names, it skips with a warning instead of opening
+the pull request. That version is submitted by hand, the same way as the first
+one:
+
+1. In `ishizakahiroshi.AudioRemote.installer.yaml`, set `PackageVersion`, the
+   `InstallerUrl`, the `InstallerSha256` (from the release's `SHA256SUMS.txt`)
+   and `ReleaseDate`, and change `RelativeFilePath` to `RemoteAudio.exe`. Keep
+   `PortableCommandAlias: audioremote`, so the command people type does not
+   change. Update `PackageVersion` in the other two files too.
+2. Validate and submit as in "Before submitting" and "The first submission",
+   into `manifests/i/ishizakahiroshi/AudioRemote/<version>/`.
+
+Once that version is merged, later releases update automatically again.
+
 ## Things that will bite
 
 - **The identifier is permanent.** `ishizakahiroshi.AudioRemote` cannot be
