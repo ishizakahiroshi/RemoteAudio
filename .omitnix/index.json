@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "generated": {
-    "commit": "bca6d8d8b2d25c6bba831a8e6686afe838d2162c",
-    "dirty": true,
+    "commit": "e97f58982c80a3c1e03a596c89a7b4d2c9f11a5c",
+    "dirty": false,
     "tool": "omitnix 0.1.4",
     "partial": false,
     "adapters": [
@@ -1508,6 +1508,7 @@
   "table_gaps": {
     "files": [],
     "unresolved_count": 0,
+    "unknown_count": 0,
     "note": ""
   }
 }
