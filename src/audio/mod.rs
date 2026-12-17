@@ -3,14 +3,18 @@
 //! Public API kept small on purpose so the HTTP server does not need to know
 //! about COM or unsafe Windows API details.
 
-use windows::core::PWSTR;
+use windows::core::{PCWSTR, PWSTR};
 use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
 use windows::Win32::Foundation::{BOOL, E_INVALIDARG, E_UNEXPECTED};
 use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
 use windows::Win32::Media::Audio::{
-    eCommunications, eConsole, eMultimedia, eRender, ERole, IMMDevice, IMMDeviceEnumerator,
-    MMDeviceEnumerator, DEVICE_STATE, DEVICE_STATE_ACTIVE, DEVICE_STATE_DISABLED,
-    DEVICE_STATE_NOTPRESENT, DEVICE_STATE_UNPLUGGED,
+    eCommunications, eConsole, eMultimedia, eRender, ERole, IDeviceTopology, IMMDevice,
+    IMMDeviceEnumerator, MMDeviceEnumerator, DEVICE_STATE, DEVICE_STATE_ACTIVE,
+    DEVICE_STATE_DISABLED, DEVICE_STATE_NOTPRESENT, DEVICE_STATE_UNPLUGGED,
+};
+use windows::Win32::Media::KernelStreaming::{
+    IKsControl, KSPROPSETID_BtAudio, KSIDENTIFIER, KSIDENTIFIER_0, KSIDENTIFIER_0_0,
+    KSPROPERTY_ONESHOT_DISCONNECT, KSPROPERTY_ONESHOT_RECONNECT, KSPROPERTY_TYPE_GET,
 };
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL,
@@ -29,6 +33,9 @@ pub struct AudioDevice {
     pub is_default_console: bool,
     pub is_default_multimedia: bool,
     pub is_default_communications: bool,
+    /// The endpoint is a Bluetooth audio device, so the host can ask Windows to
+    /// connect or disconnect it (see `request_bluetooth_link`).
+    pub bluetooth: bool,
 }
 
 /// Master volume state for the current default Multimedia render endpoint.
@@ -81,10 +88,13 @@ const INVALID_VOLUME_LEVEL_CONTEXT: &str = "invalid master volume level";
 /// Raised when the three role defaults do not all point at the requested device
 /// after a switch (see `verify_all_roles`).
 const ROLE_SPLIT_CONTEXT: &str = "default endpoint roles diverged after switch";
+/// Raised when a connect / disconnect request names an endpoint that is not a
+/// Bluetooth audio device.
+const NOT_BLUETOOTH_CONTEXT: &str = "endpoint is not a Bluetooth audio device";
 
 impl AudioError {
     pub fn is_invalid_input(&self) -> bool {
-        self.context == INVALID_VOLUME_LEVEL_CONTEXT
+        self.context == INVALID_VOLUME_LEVEL_CONTEXT || self.context == NOT_BLUETOOTH_CONTEXT
     }
 
     /// True for the "roles ended up split" failure. The HTTP layer reports it as
@@ -218,6 +228,11 @@ pub fn list_devices() -> Result<Vec<AudioDevice>> {
         let id = device_id(&dev)?;
         let name = device_friendly_name(&dev).unwrap_or_else(|_| "(unnamed)".to_string());
         let state = DeviceState::from_raw(device_state(&dev)?);
+        // Best effort: an endpoint whose topology cannot be read (a virtual
+        // device such as the RDP one) is simply not offered the Bluetooth actions.
+        let bluetooth = ks_filter_id(&dev)
+            .map(|filter| is_bluetooth_filter(&filter))
+            .unwrap_or(false);
         out.push(AudioDevice {
             is_default_console: default_ids.console.as_deref() == Some(&id),
             is_default_multimedia: default_ids.multimedia.as_deref() == Some(&id),
@@ -225,6 +240,7 @@ pub fn list_devices() -> Result<Vec<AudioDevice>> {
             id,
             name,
             state,
+            bluetooth,
         });
     }
     Ok(out)
@@ -369,6 +385,101 @@ pub fn update_master_volume(level: Option<f32>, muted: Option<bool>) -> Result<M
     read_master_volume(id, &endpoint)
 }
 
+/// Device ID of the kernel-streaming filter an endpoint is wired to, e.g.
+/// `{2}.\\?\bthenum#{...}#...` for a Bluetooth speaker. The ID carries the
+/// Bluetooth address, so it never leaves this module.
+fn ks_filter_id(dev: &IMMDevice) -> Result<String> {
+    let topology = wrap("IMMDevice::Activate(IDeviceTopology)", unsafe {
+        dev.Activate::<IDeviceTopology>(CLSCTX_ALL, None)
+    })?;
+    let connector = wrap("IDeviceTopology::GetConnector", unsafe {
+        topology.GetConnector(0)
+    })?;
+    let raw = CoTaskString(wrap("IConnector::GetDeviceIdConnectedTo", unsafe {
+        connector.GetDeviceIdConnectedTo()
+    })?);
+    Ok(raw.to_rust_string())
+}
+
+/// The bus segment of a filter's device interface path: the part between
+/// `\\?\` and the first `#`, lowercased ("bthenum", "hdaudio", "usb", ...).
+fn filter_bus(filter_id: &str) -> Option<String> {
+    let lower = filter_id.to_ascii_lowercase();
+    let start = lower.find(r"\\?\")? + 4;
+    let len = lower[start..].find('#')?;
+    Some(lower[start..start + len].to_string())
+}
+
+/// Bluetooth audio filters sit on a Bluetooth bus enumerator (`bthenum`,
+/// `bthhfenum`, ...), all of which start with "bth".
+fn is_bluetooth_filter(filter_id: &str) -> bool {
+    filter_bus(filter_id).is_some_and(|bus| bus.starts_with("bth"))
+}
+
+fn not_bluetooth() -> AudioError {
+    AudioError {
+        context: NOT_BLUETOOTH_CONTEXT,
+        source: windows::core::Error::from_hresult(E_INVALIDARG),
+    }
+}
+
+/// Ask Windows' Bluetooth audio driver to connect to (or disconnect from) the
+/// speaker behind `device_id`, the way the Settings app's Connect button does.
+///
+/// Sends the public `KSPROPERTY_ONESHOT_RECONNECT` / `_DISCONNECT` request
+/// (ksmedia.h, Windows 7+) to the endpoint's kernel-streaming filter. Success
+/// means the driver *tried*; whether the speaker accepted shows up afterwards as
+/// the endpoint's state, which the caller reads from the device list. Nothing
+/// else changes here: the default output and the volume are left alone.
+pub fn request_bluetooth_link(device_id: &str, connect: bool) -> Result<()> {
+    let _com = ComGuard::new()?;
+    let enumerator = create_enumerator()?;
+    let wide: Vec<u16> = device_id.encode_utf16().chain(std::iter::once(0)).collect();
+    let device = wrap("IMMDeviceEnumerator::GetDevice", unsafe {
+        enumerator.GetDevice(PCWSTR(wide.as_ptr()))
+    })?;
+    let filter_id = ks_filter_id(&device).map_err(|_| not_bluetooth())?;
+    if !is_bluetooth_filter(&filter_id) {
+        return Err(not_bluetooth());
+    }
+    let filter_wide: Vec<u16> = filter_id.encode_utf16().chain(std::iter::once(0)).collect();
+    let filter = wrap("IMMDeviceEnumerator::GetDevice(filter)", unsafe {
+        enumerator.GetDevice(PCWSTR(filter_wide.as_ptr()))
+    })?;
+    let control = wrap("IMMDevice::Activate(IKsControl)", unsafe {
+        filter.Activate::<IKsControl>(CLSCTX_ALL, None)
+    })?;
+    let id = if connect {
+        KSPROPERTY_ONESHOT_RECONNECT
+    } else {
+        KSPROPERTY_ONESHOT_DISCONNECT
+    };
+    let property = KSIDENTIFIER {
+        Anonymous: KSIDENTIFIER_0 {
+            Anonymous: KSIDENTIFIER_0_0 {
+                Set: KSPROPSETID_BtAudio,
+                Id: id.0 as u32,
+                Flags: KSPROPERTY_TYPE_GET,
+            },
+        },
+    };
+    let mut returned = 0u32;
+    let context = if connect {
+        "KSPROPERTY_ONESHOT_RECONNECT"
+    } else {
+        "KSPROPERTY_ONESHOT_DISCONNECT"
+    };
+    wrap(context, unsafe {
+        control.KsProperty(
+            &property,
+            std::mem::size_of::<KSIDENTIFIER>() as u32,
+            std::ptr::null_mut(),
+            0,
+            &mut returned,
+        )
+    })
+}
+
 /// Play a short, host-side confirmation tone through Windows' current default
 /// output. The HTTP layer runs this through `AudioGate`, just like every other
 /// audio operation, so a test tone cannot overlap a device switch.
@@ -404,6 +515,39 @@ mod tests {
         };
         assert!(split.is_role_split());
         assert!(!split.is_invalid_input());
+
+        // Naming a non-Bluetooth endpoint for connect/disconnect is the
+        // caller's mistake, so it answers 400 like a bad volume level.
+        assert!(not_bluetooth().is_invalid_input());
+        assert!(!not_bluetooth().is_role_split());
+    }
+
+    #[test]
+    fn filter_bus_reads_the_segment_after_the_device_prefix() {
+        // Synthetic paths in the shape IConnector::GetDeviceIdConnectedTo
+        // returns; the trailing parts are placeholders, not real addresses.
+        let bt = r"{2}.\\?\BTHENUM#{0000110b-0000-1000-8000-00805f9b34fb}_EXAMPLE#7&0&0#{6994ad04-93ef-11d0-a3cc-00a0c9223196}\example";
+        assert_eq!(filter_bus(bt).as_deref(), Some("bthenum"));
+        assert!(is_bluetooth_filter(bt));
+
+        let hf = r"{2}.\\?\bthhfenum#example#{6994ad04-93ef-11d0-a3cc-00a0c9223196}\example";
+        assert!(is_bluetooth_filter(hf));
+
+        let hda =
+            r"{2}.\\?\hdaudio#func_01&ven_example#{6994ad04-93ef-11d0-a3cc-00a0c9223196}\example";
+        assert_eq!(filter_bus(hda).as_deref(), Some("hdaudio"));
+        assert!(!is_bluetooth_filter(hda));
+
+        let usb = r"{2}.\\?\usb#vid_0000&pid_0000#example#{6994ad04-93ef-11d0-a3cc-00a0c9223196}";
+        assert!(!is_bluetooth_filter(usb));
+    }
+
+    #[test]
+    fn filter_bus_rejects_paths_without_the_expected_shape() {
+        assert_eq!(filter_bus(""), None);
+        assert_eq!(filter_bus("no device prefix here"), None);
+        assert_eq!(filter_bus(r"{2}.\\?\bthenum-without-a-hash"), None);
+        assert!(!is_bluetooth_filter(r"{2}.\\?\bthenum-without-a-hash"));
     }
 
     #[test]

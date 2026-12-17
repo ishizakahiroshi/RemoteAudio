@@ -252,6 +252,8 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/status", get(status_handler))
         .route("/api/devices", get(devices_handler))
         .route("/api/devices/:id/default", post(set_default_handler))
+        .route("/api/devices/:id/connect", post(connect_handler))
+        .route("/api/devices/:id/disconnect", post(disconnect_handler))
         .route("/api/volume", get(volume_handler).post(set_volume_handler))
         .route("/api/test-sound", post(test_sound_handler))
         .route("/api/restart", post(restart_handler))
@@ -406,6 +408,39 @@ async fn set_default_handler(
         }
     }
     (StatusCode::NO_CONTENT).into_response()
+}
+
+/// Ask Windows to connect the paired Bluetooth speaker behind `id`. Answers as
+/// soon as the request is handed to the driver: whether the speaker accepted
+/// shows up in `/api/devices` as the endpoint turning `active`, which the Web UI
+/// is already polling. Waiting for it here would hold the audio gate for
+/// seconds and stall every other client.
+async fn connect_handler(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    bluetooth_link(state, id, true).await
+}
+
+/// Counterpart of `connect_handler`: let the speaker go so it can return to its
+/// other sources.
+async fn disconnect_handler(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    bluetooth_link(state, id, false).await
+}
+
+async fn bluetooth_link(state: AppState, id: String, connect: bool) -> Response {
+    match state
+        .audio
+        .run(move || audio::request_bluetooth_link(&id, connect))
+        .await
+    {
+        Ok(Ok(())) => StatusCode::NO_CONTENT.into_response(),
+        Ok(Err(e)) => audio_error(e),
+        Err(e) => gate_error(e),
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -1582,6 +1617,57 @@ mod tests {
         let mut buf = Vec::new();
         stream.read_to_end(&mut buf).expect("read");
         String::from_utf8_lossy(&buf).to_string()
+    }
+
+    #[tokio::test]
+    async fn bluetooth_connect_is_behind_the_same_origin_guard() {
+        // Loopback skips the token, so without the origin check any web page
+        // open on the host could pull the user's speakers onto the PC.
+        let addr = spawn_test_server().await;
+        let host = format!("127.0.0.1:{}", addr.port());
+        for action in ["connect", "disconnect"] {
+            let host = host.clone();
+            let response = tokio::task::spawn_blocking(move || {
+                let mut stream = TcpStream::connect(addr).expect("connect");
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(10)))
+                    .expect("read timeout");
+                let raw = format!(
+                    "POST /api/devices/example/{action} HTTP/1.1\r\nHost: {host}\r\n\
+                     Origin: http://evil.example\r\nSec-Fetch-Site: cross-site\r\n\
+                     Content-Length: 0\r\nConnection: close\r\n\r\n"
+                );
+                stream.write_all(raw.as_bytes()).expect("write");
+                let mut buf = Vec::new();
+                stream.read_to_end(&mut buf).expect("read");
+                String::from_utf8_lossy(&buf).to_string()
+            })
+            .await
+            .expect("join");
+
+            assert!(response.starts_with("HTTP/1.1 403"), "{action}: {response}");
+        }
+    }
+
+    #[tokio::test]
+    async fn bluetooth_connect_reports_an_unknown_endpoint_as_an_audio_error() {
+        // A same-origin request reaches the handler, which goes through the
+        // audio gate to Core Audio. No endpoint has this ID on any machine, so
+        // the lookup fails there — reported, not swallowed, and nothing on the
+        // host changes.
+        let addr = spawn_test_server().await;
+        for action in ["connect", "disconnect"] {
+            let path = format!("/api/devices/no-such-endpoint/{action}");
+            let response = tokio::task::spawn_blocking(move || same_origin_post(addr, &path))
+                .await
+                .expect("join");
+
+            assert!(response.starts_with("HTTP/1.1 500"), "{action}: {response}");
+            assert!(
+                response.contains("\"error\":\"audio\""),
+                "{action}: {response}"
+            );
+        }
     }
 
     #[tokio::test]

@@ -5,6 +5,9 @@
 // auto-discovers it via GET /api/languages.
 
 const POLL_MS = 3000;
+// How long to watch for a Bluetooth speaker to answer a connect / disconnect
+// request before telling the user it did not.
+const BT_WAIT_MS = 15000;
 const VOLUME_DEBOUNCE_MS = 200;
 const TOKEN_KEY = "audioremote.token";
 const LANG_KEY = "audioremote.lang";
@@ -29,6 +32,7 @@ let state = {
   about: null,
   showInactive: false,
   pendingId: null,
+  btPending: null,      // { id, action: "connect" | "disconnect", until } while a request is in flight
   pollTimer: null,
   needsToken: false,
   about_build: null,    // build_id the `about` payload was fetched for
@@ -239,6 +243,7 @@ async function pollOnce() {
       // Without those two, one unplugged headset locks the picker forever.
       if (!d || d.state !== "active" || d.is_default_multimedia) state.pendingId = null;
     }
+    settleBluetoothRequest();
     // Skip the full re-render while the user is interacting with something that
     // render() would destroy: a mid-drag volume slider (implicit pointer capture
     // is released when the element is removed) or an open sheet (whose scroll
@@ -276,6 +281,44 @@ async function setDefault(deviceId) {
     toast(t("toast.switchFailed", { msg: e.message }), "err");
     render();
     pollOnce();
+  }
+}
+
+/* Ask the host to connect (or let go of) a paired Bluetooth speaker. The server
+   answers once Windows has the request; whether the speaker went along with it
+   only shows in the device list, so the outcome is read from polling — see
+   settleBluetoothRequest. */
+async function requestBluetooth(deviceId, action) {
+  if (state.btPending) return;
+  state.btPending = { id: deviceId, action, until: Date.now() + BT_WAIT_MS };
+  render();
+  try {
+    await api("/api/devices/" + encodeURIComponent(deviceId) + "/" + action, {
+      method: "POST",
+    });
+    // Look sooner than the regular 3 s poll: a speaker usually answers in a
+    // second or two.
+    for (const ms of [1000, 2000, 5000, 9000, 13000, BT_WAIT_MS + 500]) {
+      setTimeout(pollOnce, ms);
+    }
+  } catch (e) {
+    state.btPending = null;
+    toast(t("toast.btFailed", { msg: e.message }), "err");
+    render();
+  }
+}
+
+function settleBluetoothRequest() {
+  const p = state.btPending;
+  if (!p) return;
+  const d = state.devices.find((x) => x.id === p.id);
+  const done = d && (p.action === "connect" ? d.state === "active" : d.state !== "active");
+  if (done) {
+    state.btPending = null;
+    toast(t(p.action === "connect" ? "toast.btConnected" : "toast.btDisconnected", { name: d.name }));
+  } else if (!d || Date.now() > p.until) {
+    state.btPending = null;
+    toast(t(p.action === "connect" ? "toast.btConnectTimeout" : "toast.btDisconnectTimeout"), "err");
   }
 }
 
@@ -559,7 +602,10 @@ function renderMain() {
   const share = renderSharePanel(s.share_urls || []);
   const volume = renderVolumePanel();
 
-  const activeDevices = state.devices.filter((d) => d.state === "active");
+  // A paired Bluetooth speaker that is not connected stays in the main list:
+  // it is one tap ("Connect") away from being usable, unlike a dead jack.
+  const shownByDefault = (d) => d.state === "active" || (d.bluetooth && d.state === "unplugged");
+  const activeDevices = state.devices.filter(shownByDefault);
   const hiddenCount = state.devices.length - activeDevices.length;
   const visible = state.showInactive ? state.devices : activeDevices;
   const cards = visible.map((d) => renderDeviceCard(d));
@@ -686,10 +732,13 @@ function renderDeviceCard(d) {
   const optimisticSelected = state.pendingId
     ? d.id === state.pendingId
     : d.is_default_multimedia;
+  const btLinkable = d.bluetooth && (d.state === "active" || d.state === "unplugged");
   const cls = [
     "card",
     optimisticSelected ? "selected" : "",
-    d.state !== "active" ? "dim" : "",
+    // A disconnected Bluetooth speaker is faded but keeps its Connect button
+    // usable, so it gets its own class instead of the all-inert "dim".
+    d.state !== "active" ? (btLinkable ? "bt-off" : "dim") : "",
     state.pendingId === d.id ? "busy" : "",
     // Every other card is locked while a switch is in flight — see the onclick.
     switching && state.pendingId !== d.id ? "locked" : "",
@@ -705,6 +754,26 @@ function renderDeviceCard(d) {
   const sub = roleNames.length
     ? stateLabel + " / " + t("roles.default_prefix") + roleNames.join(", ")
     : stateLabel;
+
+  let btButton = null;
+  if (btLinkable) {
+    const action = d.state === "active" ? "disconnect" : "connect";
+    const mine = state.btPending && state.btPending.id === d.id;
+    const label = mine
+      ? t(state.btPending.action === "connect" ? "devices.btConnecting" : "devices.btDisconnecting")
+      : t(action === "connect" ? "devices.btConnect" : "devices.btDisconnect");
+    btButton = h("button", {
+      class: "btn small ghost bt-action",
+      type: "button",
+      "aria-label": t(action === "connect" ? "devices.btConnectLabel" : "devices.btDisconnectLabel", { name: d.name || "(unnamed)" }),
+      onclick: (e) => {
+        // The card itself switches the output; this button must not.
+        e.stopPropagation();
+        requestBluetooth(d.id, action);
+      },
+    }, label);
+    btButton.disabled = !!state.btPending;
+  }
 
   return h(
     "div",
@@ -730,6 +799,7 @@ function renderDeviceCard(d) {
     state.pendingId === d.id
       ? h("div", { class: "status meta" }, t("devices.applying"))
       : null,
+    btButton,
   );
 }
 
