@@ -16,7 +16,7 @@
     "test": "node --test"
   },
   "engines": {
-    "node": ">=20"
+    "node": ">=22"
   },
   "optionalDependencies": {
     "@ishizakahiroshi/audioremote-win32-x64": "0.1.0"

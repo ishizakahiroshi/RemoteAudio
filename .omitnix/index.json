@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "generated": {
-    "commit": "e97f58982c80a3c1e03a596c89a7b4d2c9f11a5c",
-    "dirty": false,
+    "commit": "458c3a3e6524dd3c3fa0ce4d1ef597894e64815a",
+    "dirty": true,
     "tool": "omitnix 0.1.4",
     "partial": false,
     "adapters": [
@@ -138,11 +138,11 @@
     "discovery_note": ""
   },
   "coverage": {
-    "discovered": 77,
+    "discovered": 78,
     "analyzed": 34,
     "unresolved": 1,
     "unknown": 0,
-    "unclaimed": 42,
+    "unclaimed": 43,
     "skipped_by_config": 0
   },
   "files": [
@@ -172,6 +172,14 @@
         }
       },
       "unresolved": []
+    },
+    {
+      "path": ".github/dependabot.yml",
+      "adapter": null,
+      "status": "unclaimed",
+      "fields": {},
+      "unresolved": [],
+      "reason": "no adapter claims '.yml'"
     },
     {
       "path": ".github/workflows/gitleaks.yml",
