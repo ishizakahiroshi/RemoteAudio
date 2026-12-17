@@ -5,9 +5,11 @@
 // auto-discovers it via GET /api/languages.
 
 const POLL_MS = 3000;
-// How long to watch for a Bluetooth speaker to answer a connect / disconnect
-// request before telling the user it did not.
-const BT_WAIT_MS = 15000;
+// How long to keep asking a Bluetooth speaker to connect (and to watch a
+// disconnect) before telling the user it did not answer, and how often to ask
+// again meanwhile. A busy Echo took 22 s on the host, so 45 s leaves room.
+const BT_WAIT_MS = 45000;
+const BT_RETRY_MS = 3000;
 const VOLUME_DEBOUNCE_MS = 200;
 const TOKEN_KEY = "audioremote.token";
 const LANG_KEY = "audioremote.lang";
@@ -292,19 +294,38 @@ async function requestBluetooth(deviceId, action) {
   if (state.btPending) return;
   state.btPending = { id: deviceId, action, until: Date.now() + BT_WAIT_MS };
   render();
+  if (!(await sendBluetoothRequest(deviceId, action))) return;
+  // A speaker busy with something else (an Echo playing an Alexa group, for
+  // one) ignores a single connect request but answers a repeated one: on the
+  // host it took 8 requests, 3 s apart, and 22 s. So keep asking — and keep
+  // looking sooner than the regular poll — until it answers or the wait runs
+  // out. A disconnect is only watched, not repeated.
+  const tick = async () => {
+    if (!stillPending(deviceId, action)) return;
+    await pollOnce();
+    if (!stillPending(deviceId, action)) return;
+    if (action === "connect" && !(await sendBluetoothRequest(deviceId, action))) return;
+    setTimeout(tick, BT_RETRY_MS);
+  };
+  setTimeout(tick, 1000);
+}
+
+function stillPending(deviceId, action) {
+  const p = state.btPending;
+  return !!p && p.id === deviceId && p.action === action;
+}
+
+async function sendBluetoothRequest(deviceId, action) {
   try {
     await api("/api/devices/" + encodeURIComponent(deviceId) + "/" + action, {
       method: "POST",
     });
-    // Look sooner than the regular 3 s poll: a speaker usually answers in a
-    // second or two.
-    for (const ms of [1000, 2000, 5000, 9000, 13000, BT_WAIT_MS + 500]) {
-      setTimeout(pollOnce, ms);
-    }
+    return true;
   } catch (e) {
     state.btPending = null;
     toast(t("toast.btFailed", { msg: e.message }), "err");
     render();
+    return false;
   }
 }
 

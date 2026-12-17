@@ -114,8 +114,8 @@
   "toast.restartFailed": "Restart failed: {msg}",
   "toast.btConnected": "Connected to {name}. Tap it to make it the output",
   "toast.btDisconnected": "Disconnected {name}",
-  "toast.btConnectTimeout": "No connection after 15 seconds. The speaker did not answer",
-  "toast.btDisconnectTimeout": "Still connected after 15 seconds",
+  "toast.btConnectTimeout": "No connection after 45 seconds. The speaker did not answer",
+  "toast.btDisconnectTimeout": "Still connected after 45 seconds",
   "toast.btFailed": "Bluetooth request failed: {msg}",
 
   "tray.state.running": "Running",

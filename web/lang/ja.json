@@ -114,8 +114,8 @@
   "toast.restartFailed": "再起動に失敗: {msg}",
   "toast.btConnected": "{name} につながりました。タップすると出力先になります",
   "toast.btDisconnected": "{name} を切りました",
-  "toast.btConnectTimeout": "15 秒待ってもつながりませんでした。スピーカーが応じていません",
-  "toast.btDisconnectTimeout": "15 秒待っても切れませんでした",
+  "toast.btConnectTimeout": "45 秒待ってもつながりませんでした。スピーカーが応じていません",
+  "toast.btDisconnectTimeout": "45 秒待っても切れませんでした",
   "toast.btFailed": "Bluetooth の操作に失敗: {msg}",
 
   "tray.state.running": "稼働中",
