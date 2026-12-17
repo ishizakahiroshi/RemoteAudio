@@ -100,6 +100,13 @@ body {
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .card .sub { color: var(--ink-soft); font-size: 0.78rem; }
 .card .status { flex: 0 0 auto; font-size: 0.7rem; }
+/* A paired Bluetooth speaker that is not connected: faded like .dim, but only
+   the dot and the text, so its Connect button stays fully visible and usable. */
+.card.bt-off { cursor: default; }
+.card.bt-off:hover { transform: none; }
+.card.bt-off .dot, .card.bt-off .info { opacity: 0.5; }
+.card .bt-action { flex: 0 0 auto; margin-top: 0; }
+.card .bt-action:disabled { opacity: 0.5; cursor: progress; }
 
 .share {
   background: var(--card); border: 2px solid var(--ink); border-radius: 14px;
