@@ -151,12 +151,17 @@
   "tray.alreadyRunning.title": "Remote Audio はすでに動いています",
   "tray.alreadyRunning.body": "通知領域（時計の左）に Remote Audio のアイコンがあります。見当たらないときは「∧」を押すと、隠れているアイコンが出てきます。\n\n2 つ目は待受ポートを使えないため何もできません。この画面を閉じると 2 つ目は終了します。1 つ目はそのまま動き続けます。",
 
+  "tray.cannotStart.title": "Remote Audio を起動できませんでした",
+  "tray.cannotStart.configBody": "設定ファイルを読めませんでした。\n\n{detail}\n\n設定ファイル: {path}\n\nメモ帳などで書き間違いを直してから、もう一度起動してください。直し方が分からないときは、このファイルの名前を変えて退避すると、次の起動で初期設定のまま作り直されます（接続用トークンも作り直されます）。",
+  "tray.cannotStart.otherBody": "起動の途中で失敗しました。\n\n{detail}\n\n設定ファイル: {path}\n\nもう一度起動しても同じときは、パソコンを再起動してから試してください。",
+
   "tray.callout.here": "Remote Audio はここにいます",
 
   "tray.setup.doneTitle": "Remote Audio の初期設定",
   "tray.setup.doneBody": "自動起動を登録し、LAN の受信を許可しました。接続用トークンを含む共有 URL をクリップボードにコピーしたので、別のマシンのブラウザに貼り付けてください。\n\nこのウィンドウを閉じると、Remote Audio のアイコンを矢印で指します。以後はそのアイコンから開けます。",
   "tray.setup.noFirewallBody": "自動起動を登録し、接続用トークンを含む共有 URL をクリップボードにコピーしました。LAN の許可は行っていないため、他のマシンからまだ繋がらない場合があります。\n\nこのウィンドウを閉じると、Remote Audio のアイコンを矢印で指します。以後はそのアイコンから開けます。",
   "tray.setup.noShareBody": "自動起動を登録しました。共有 URL はまだ作れません（LAN 公開が無効か、使えるトークンがありません）。\n\nこのウィンドウを閉じると、Remote Audio のアイコンを矢印で指します。以後はそのアイコンから開けます。",
+  "tray.setup.tempBody": "Remote Audio は一時フォルダから起動しているため（zip から直接開いた場合など）、自動起動と LAN の許可は登録しませんでした。RemoteAudio.exe を残しておくフォルダ（例: ドキュメント）へ移し、そこから起動してもう一度設定してください。\n\nこのウィンドウを閉じると、Remote Audio のアイコンを矢印で指します。",
   "tray.setup.failedBody": "初期設定を完了できませんでした。ターミナルから RemoteAudio.exe --install-autostart を実行してください。\n\nRemote Audio 自体は動いています。このウィンドウを閉じると、そのアイコンを矢印で指します。",
   "tray.setup.packagedBody": "接続用トークンを含む共有 URL をクリップボードにコピーしました。別のマシンのブラウザに貼り付けてください。\n\nサインイン時の自動起動と LAN の受信許可は、ストア版では最初から有効です（自動起動はタスクマネージャーの「スタートアップ アプリ」で切り替えられます）。\n\nこのウィンドウを閉じると、Remote Audio のアイコンを矢印で指します。以後はそのアイコンから開けます。",
   "tray.setup.packagedNoShareBody": "共有 URL はまだ作れません（LAN 公開が無効か、使えるトークンがありません）。\n\nサインイン時の自動起動と LAN の受信許可は、ストア版では最初から有効です。\n\nこのウィンドウを閉じると、Remote Audio のアイコンを矢印で指します。以後はそのアイコンから開けます。",

@@ -5,7 +5,8 @@
   "type": "module",
   "os": ["win32"],
   "bin": {
-    "audioremote": "bin/audioremote.js"
+    "audioremote": "bin/audioremote.js",
+    "RemoteAudio": "bin/audioremote.js"
   },
   "files": [
     "bin/audioremote.js",

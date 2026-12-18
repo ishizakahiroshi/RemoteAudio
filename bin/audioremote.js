@@ -76,7 +76,12 @@ export function main(argv = process.argv.slice(2)) {
     return 2;
   }
 
-  const result = spawnSync(binary, argv, { stdio: "inherit", windowsHide: true });
+  // No `windowsHide`: it starts the child with SW_HIDE, and the native exe is
+  // a GUI-subsystem program whose first window is the one that matters — the
+  // welcome dialog, the "already running" notice, or the console `setup` opens
+  // for its questions. Hidden, those waited on input nobody could see. stdio is
+  // inherited, so no extra console window appears for the printing commands.
+  const result = spawnSync(binary, argv, { stdio: "inherit" });
   if (result.error) {
     process.stderr.write(
       `audioremote: failed to start native binary: ${result.error.message}\n`,

@@ -72,10 +72,13 @@ fn main() {
         "share" => run_share(),
         "token" => run_token(&args),
         "setup" | "--setup" => run_setup(),
-        // A leading flag with no subcommand still means "serve", the way it did
-        // in v0.1 (`RemoteAudio.exe --no-open`). A *bare* `RemoteAudio.exe` no longer
-        // lands here — see `DEFAULT_COMMAND`.
-        _ if cmd == "serve" || cmd.starts_with("--") || cmd.is_empty() => {
+        // `RemoteAudio.exe --no-open` still means "serve", the way it did in
+        // v0.1. Only that flag: any other unknown `--flag` (a typo, `--version`)
+        // used to start an unsupervised, windowless server that held the port
+        // and printed nothing. It is an unknown subcommand now. A *bare*
+        // `RemoteAudio.exe` does not land here — see `DEFAULT_COMMAND`.
+        "--no-open" => run_serve(true),
+        "" => {
             let no_open = args.iter().skip(1).any(|a| a == "--no-open");
             run_serve(no_open);
         }
@@ -101,10 +104,11 @@ fn main() {
 fn prints_to_a_terminal(cmd: &str) -> bool {
     match cmd {
         "serve" | "supervise" | "--firewall-install" | "--firewall-uninstall" => false,
-        "--help" | "--setup" | "--install-autostart" | "--uninstall-autostart" => true,
-        // Every other `--flag`, and an empty argument, falls through to the
-        // server in `main`.
-        other => !other.starts_with("--") && !other.is_empty(),
+        // The v0.1 spellings of `serve`, routed to the server in `main`.
+        "--no-open" | "" => false,
+        // Everything else prints: the help, the wizards, and every unknown
+        // command or flag, whose error has to be readable.
+        _ => true,
     }
 }
 
@@ -298,7 +302,7 @@ fn banner() {
     println!("  RemoteAudio set <id>      switch default (Console/Multimedia/Communications)");
     println!("  RemoteAudio share         print the LAN URLs with the token in full");
     println!(
-        "  RemoteAudio token ...     manage LAN tokens (list [--show] / add <name> / revoke <name|token>)"
+        "  RemoteAudio token ...     manage LAN tokens (list [--show] / add <name> / revoke <name> / revoke --by-value <token>)"
     );
     println!("  RemoteAudio.exe --install-autostart     start server at logon (HKCU Run)");
     println!("  RemoteAudio.exe --uninstall-autostart  remove the Remote Audio logon entry");
@@ -330,6 +334,10 @@ fn run_install_autostart() {
             std::process::exit(1);
         }
     };
+
+    // The same mark the welcome window's setup leaves, so the next welcome
+    // offers "open" instead of asking to set up what this just set up.
+    mark_setup_done();
 
     let port = configured_port();
 
@@ -593,6 +601,13 @@ fn run_supervise() {
         Ok((cfg, _)) => cfg,
         Err(e) => {
             eprintln!("[fatal] cannot load config: {e}");
+            // The resident launch has no console: say it where it can be seen.
+            welcome::cannot_start(
+                &lang::Strings::load("auto"),
+                "tray.cannotStart.configBody",
+                &config_path.display().to_string(),
+                &e.to_string(),
+            );
             std::process::exit(1);
         }
     };
@@ -605,10 +620,26 @@ fn run_supervise() {
         }
     };
 
+    // An update from v0.1 left a logon entry for an executable that was
+    // renamed. Only the instance that won the lock above does this.
+    if let Ok(exe) = std::env::current_exe() {
+        match autostart::migrate_stale_run_value(&exe) {
+            Ok(true) => println!("[autostart] updated the logon entry to this executable"),
+            Ok(false) => {}
+            Err(e) => eprintln!("[warn] could not check the logon entry: {e}"),
+        }
+    }
+
     let (handle, joiner) = match supervisor::start(cfg.tray.auto_restart) {
         Ok(v) => v,
         Err(e) => {
             eprintln!("[fatal] cannot start the supervisor: {e}");
+            welcome::cannot_start(
+                &lang::Strings::load(&cfg.tray.ui_language),
+                "tray.cannotStart.otherBody",
+                &config_path.display().to_string(),
+                &e.to_string(),
+            );
             std::process::exit(1);
         }
     };
@@ -816,12 +847,30 @@ fn run_share() {
 /// Fire-and-forget open of `url` in the default browser (Windows only).
 #[cfg(windows)]
 fn open_url(url: &str) {
+    use windows::core::{w, PCWSTR};
+    use windows::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW};
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
     // Strip trailing "  (label)" the printer adds for readability.
     let clean = url.split_whitespace().next().unwrap_or(url);
-    // `cmd /C start "" <url>` picks the OS default handler for http:// URLs.
-    let _ = std::process::Command::new("cmd")
-        .args(["/C", "start", "", clean])
-        .spawn();
+    // The shell's own "open" verb, which hands an http:// URL to the default
+    // browser. Not `cmd /C start`: the tray and the release `serve` have no
+    // console, so every cmd.exe they started flashed a fresh console window
+    // on screen before the browser appeared.
+    let file: Vec<u16> = clean.encode_utf16().chain(std::iter::once(0)).collect();
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+        // The process may exit right after this call (the welcome dialog's
+        // Open, a short-lived CLI); NOASYNC finishes the hand-off first.
+        fMask: SEE_MASK_NOASYNC,
+        lpVerb: w!("open"),
+        lpFile: PCWSTR(file.as_ptr()),
+        nShow: SW_SHOWNORMAL.0,
+        ..Default::default()
+    };
+    if let Err(e) = unsafe { ShellExecuteExW(&mut info) } {
+        eprintln!("[warn] could not open {clean} in the browser: {e}");
+    }
 }
 
 #[cfg(windows)]
@@ -829,13 +878,18 @@ fn run_setup() {
     use std::io::Write;
 
     let path = config::default_config_path();
-    let (mut cfg, _) = match config::load_or_init(&path) {
+    // Read for the questions only. What gets saved is a fresh read with the
+    // answers applied (see `SetupChoices`): the questions can sit on screen
+    // for minutes while `token revoke` runs elsewhere or the tray records
+    // something, and saving this snapshot whole would undo all of it.
+    let (cfg, _) = match config::load_or_init(&path) {
         Ok(v) => v,
         Err(e) => {
             eprintln!("cannot load config: {e}");
             end_setup(1);
         }
     };
+    let mut choices = SetupChoices::default();
 
     println!("RemoteAudio setup — current config: {}", path.display());
     println!();
@@ -860,12 +914,13 @@ fn run_setup() {
     );
     std::io::stdout().flush().ok();
     if yes() {
-        cfg.server.bind = if currently_lan {
-            "127.0.0.1".to_string()
+        let bind = if currently_lan {
+            "127.0.0.1"
         } else {
-            "0.0.0.0".to_string()
+            "0.0.0.0"
         };
-        println!("   -> bind = {}", cfg.server.bind);
+        println!("   -> bind = {bind}");
+        choices.bind = Some(bind.to_string());
     }
     println!();
 
@@ -874,12 +929,8 @@ fn run_setup() {
     print!("   Old clients will need the new URL. [y/N]: ");
     std::io::stdout().flush().ok();
     if yes() {
-        for t in &mut cfg.auth.tokens {
-            t.revoked = true;
-        }
-        let token = config::add_named_token(&mut cfg, "default")
-            .expect("the built-in default token name is valid");
-        println!("   -> new token: {token}");
+        choices.reissue_token = true;
+        println!("   -> a new token is issued when the answers are saved");
     }
     println!();
 
@@ -896,17 +947,19 @@ fn run_setup() {
     );
     std::io::stdout().flush().ok();
     let line = read_line();
-    match line.trim() {
-        "1" => cfg.audio.device_sort = config::SortPolicy::State,
-        "2" => cfg.audio.device_sort = config::SortPolicy::Name,
-        "3" => cfg.audio.device_sort = config::SortPolicy::Recent,
-        _ => {}
-    }
-    println!("   -> device_sort = {:?}", cfg.audio.device_sort);
+    choices.device_sort = match line.trim() {
+        "1" => Some(config::SortPolicy::State),
+        "2" => Some(config::SortPolicy::Name),
+        "3" => Some(config::SortPolicy::Recent),
+        _ => None,
+    };
+    println!(
+        "   -> device_sort = {:?}",
+        choices.device_sort.unwrap_or(cfg.audio.device_sort)
+    );
     println!();
 
     // Port
-    let old_port = cfg.server.port;
     println!("4) Port  (currently: {})", cfg.server.port);
     print!("   Change? [y/N]: ");
     std::io::stdout().flush().ok();
@@ -915,7 +968,7 @@ fn run_setup() {
         std::io::stdout().flush().ok();
         if let Ok(n) = read_line().trim().parse::<u16>() {
             if n >= 1024 {
-                cfg.server.port = n;
+                choices.port = Some(n);
                 println!("   -> port = {n}");
             } else {
                 println!("   port must be >= 1024; keeping {}", cfg.server.port);
@@ -935,22 +988,36 @@ fn run_setup() {
     );
     std::io::stdout().flush().ok();
     if yes() {
-        cfg.tray.auto_restart = !cfg.tray.auto_restart;
+        let on = !cfg.tray.auto_restart;
+        choices.auto_restart = Some(on);
         println!(
             "   -> automatic recovery = {}",
-            if cfg.tray.auto_restart { "on" } else { "off" }
+            if on { "on" } else { "off" }
         );
     }
     println!();
 
-    if let Err(e) = config::save(&path, &cfg) {
+    // Re-read right before writing, so only the answers above change.
+    let (mut latest, _) = match config::load_or_init(&path) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("cannot re-read config before saving: {e}");
+            end_setup(1);
+        }
+    };
+    let old_port = latest.server.port;
+    let new_token = choices.apply(&mut latest);
+    if let Err(e) = config::save(&path, &latest) {
         eprintln!("failed to save config: {e}");
         end_setup(1);
     }
     println!("Saved. Restart RemoteAudio for changes to take effect.");
+    if let Some(token) = new_token {
+        println!("New token: {token}");
+    }
 
     let exe = std::env::current_exe().unwrap_or_else(|_| "RemoteAudio.exe".into());
-    let notice = port_change_firewall_notice(old_port, &cfg, autostart::packaged(), &exe);
+    let notice = port_change_firewall_notice(old_port, &latest, autostart::packaged(), &exe);
     if !notice.is_empty() {
         println!();
         for line in notice {
@@ -958,6 +1025,69 @@ fn run_setup() {
         }
     }
     end_setup(0);
+}
+
+/// Record `[tray] setup_done = true`. Best effort: the autostart it follows
+/// already worked, and a config that cannot be written only means the welcome
+/// window offers the setup once more.
+#[cfg(windows)]
+fn mark_setup_done() {
+    let path = config::default_config_path();
+    let Ok((mut cfg, _)) = config::load_or_init(&path) else {
+        return;
+    };
+    if cfg.tray.setup_done {
+        return;
+    }
+    cfg.tray.setup_done = true;
+    if let Err(e) = config::save(&path, &cfg) {
+        eprintln!(
+            "[warn] could not record setup_done in {}: {e}",
+            path.display()
+        );
+    }
+}
+
+/// The answers given in `setup`, applied to whatever the file holds at save
+/// time. Only what was answered changes; everything else — tokens added or
+/// revoked meanwhile, flags the tray wrote — is left as it is on disk.
+#[derive(Debug, Default)]
+struct SetupChoices {
+    bind: Option<String>,
+    reissue_token: bool,
+    device_sort: Option<config::SortPolicy>,
+    port: Option<u16>,
+    auto_restart: Option<bool>,
+}
+
+impl SetupChoices {
+    /// Apply the answers. Returns the new token when one was reissued.
+    fn apply(&self, cfg: &mut config::Config) -> Option<String> {
+        if let Some(bind) = &self.bind {
+            cfg.server.bind = bind.clone();
+        }
+        if let Some(sort) = self.device_sort {
+            cfg.audio.device_sort = sort;
+        }
+        if let Some(port) = self.port {
+            cfg.server.port = port;
+        }
+        if let Some(on) = self.auto_restart {
+            cfg.tray.auto_restart = on;
+        }
+        if !self.reissue_token {
+            return None;
+        }
+        // Revokes every token present *now*, including any added while the
+        // wizard was open: "reissue" means one fresh token and nothing else.
+        for t in &mut cfg.auth.tokens {
+            t.revoked = true;
+        }
+        Some(
+            config::add_named_token(cfg, "default")
+                .expect("every other token was just revoked, so the name is free"),
+        )
+    }
 }
 
 /// What `setup` adds after saving when it moved the port of a server other
@@ -1355,6 +1485,46 @@ mod tests {
     }
 
     #[test]
+    fn setup_answers_leave_changes_made_meanwhile_alone() {
+        // The wizard read the file with token "phone" active; while its
+        // questions were open, `token revoke phone` ran and the tray turned
+        // the welcome window off. Saving the answers must keep both.
+        let mut snapshot = crate::config::Config::default();
+        let phone = crate::config::add_named_token(&mut snapshot, "phone").expect("add phone");
+
+        let mut on_disk = snapshot.clone();
+        crate::config::revoke_token_value(&mut on_disk, &phone);
+        on_disk.tray.show_welcome = false;
+
+        let choices = super::SetupChoices {
+            device_sort: Some(crate::config::SortPolicy::Name),
+            ..Default::default()
+        };
+        assert_eq!(choices.apply(&mut on_disk), None);
+
+        assert!(!on_disk.auth.matches(&phone), "the revoke must survive");
+        assert!(!on_disk.tray.show_welcome);
+        assert_eq!(on_disk.audio.device_sort, crate::config::SortPolicy::Name);
+        assert_eq!(on_disk.server.bind, snapshot.server.bind);
+    }
+
+    #[test]
+    fn setup_reissue_leaves_exactly_one_active_token() {
+        let mut cfg = crate::config::Config::default();
+        let a = crate::config::add_named_token(&mut cfg, "a").expect("add a");
+        let b = crate::config::add_named_token(&mut cfg, "default").expect("add default");
+        let choices = super::SetupChoices {
+            reissue_token: true,
+            ..Default::default()
+        };
+        let fresh = choices.apply(&mut cfg).expect("a token was reissued");
+        assert_eq!(cfg.auth.active_count(), 1);
+        assert!(cfg.auth.matches(&fresh));
+        assert!(!cfg.auth.matches(&a));
+        assert!(!cfg.auth.matches(&b));
+    }
+
+    #[test]
     fn only_the_printing_subcommands_borrow_a_console() {
         for cmd in [
             "--help",
@@ -1370,6 +1540,9 @@ mod tests {
             "--uninstall-autostart",
             // A typo has to be readable, or the user just sees nothing happen.
             "sevre",
+            // So does an unknown flag. It used to start a hidden server.
+            "--version",
+            "--no-opne",
         ] {
             assert!(prints_to_a_terminal(cmd), "{cmd} should reach a terminal");
         }

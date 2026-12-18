@@ -7,9 +7,9 @@
 //!
 //! This module owns the one piece of config that must not be a startup snapshot.
 //! It re-reads the `[auth]` section when the file changes, at most once per
-//! `RECHECK_AFTER`, and keeps the last good token set if the file is mid-save,
-//! truncated, or deleted (locking every client out is not a safe failure mode
-//! either).
+//! `RECHECK_AFTER`, and keeps the last good token set if the file cannot be read
+//! or parsed (mid-save garbage, deleted). A file that parses but has no active
+//! token is installed as written — that is what revoking the last token means.
 //!
 //! Everything else in `Config` (bind, port, `allowed_networks`, `device_sort`)
 //! stays a startup snapshot on purpose: those need a restart to take effect, and
@@ -131,6 +131,17 @@ impl AuthState {
             Ok(auth) => {
                 let mut snap = self.write();
                 let recovered = snap.warned;
+                let locked_now = auth.require_token && auth.active_count() == 0;
+                let locked_before = snap.auth.require_token && snap.auth.active_count() == 0;
+                if locked_now && !locked_before {
+                    // Not an error: revoking the last token means exactly this.
+                    // Said once, when it starts, so the cause is findable.
+                    eprintln!(
+                        "[warn] {} has no active token: every LAN client is refused until one \
+                         is added (`RemoteAudio token add <name>` on this PC)",
+                        self.path.display()
+                    );
+                }
                 snap.auth = auth;
                 snap.seen = seen;
                 snap.checked_at = Instant::now();
@@ -222,6 +233,29 @@ mod tests {
         );
         assert!(auth.matches(&added), "a newly added token must be accepted");
         assert_eq!(auth.share_token().as_deref(), Some(added.as_str()));
+    }
+
+    #[test]
+    fn revoking_the_only_token_stops_it_working() {
+        // `RemoteAudio serve` has no tray to mint a replacement, so this is the
+        // whole story there: the revoked token must stop matching even though
+        // that leaves no active token at all.
+        let scratch = Scratch::new("revoke-last");
+        let path = scratch.config();
+        let (mut cfg, _) = load_or_init(&path).expect("first load");
+        let only = cfg.share_token().expect("token").to_string();
+        let auth = state(&path, cfg.auth.clone());
+        assert!(auth.matches(&only));
+
+        revoke_token_value(&mut cfg, &only);
+        save(&path, &cfg).expect("save");
+
+        assert!(
+            !auth.matches(&only),
+            "the revoked last token must be refused"
+        );
+        assert!(auth.require_token(), "LAN clients still need a token");
+        assert_eq!(auth.share_token(), None);
     }
 
     #[test]

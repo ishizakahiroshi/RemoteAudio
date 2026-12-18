@@ -78,8 +78,8 @@ Then check, on a machine with real audio devices:
   the notification area
 - Task Manager → Startup apps lists **Remote Audio**, and it can be switched off
 - another machine on the LAN can open the share URL and switch the output device
-- `%APPDATA%\audioremote\config.toml` is written where the portable build writes
-  it, not into a package-private copy
+- `RemoteAudio token list` works from a new terminal (the execution alias) and
+  lists the same tokens the tray's share URL uses
 
 Finally, WACK, from an elevated prompt:
 
@@ -150,8 +150,15 @@ before each submission.
 - **`Executable` must not appear on the firewall `Extension` element.** It makes
   `EntryPoint` mandatory and `MakeAppx` fails with `80080204`. The executable is
   named on the inner `FirewallRules` element.
-- **Store and portable share `%APPDATA%\audioremote\config.toml`,** tokens
-  included. Uninstalling the Store version leaves it behind.
+- **The Store build's `config.toml` can be package-private.** MSIX writes new
+  folders under AppData into a per-user, per-app location (Windows 10 1903 and
+  later), so on a machine where `%APPDATA%\audioremote` did not exist before the
+  install, the config and its tokens live there: the portable or npm build sees
+  a different file, and uninstalling the Store build removes it. If the folder
+  already existed (a portable build ran first), the Store build uses it. The
+  `RemoteAudio` execution alias runs inside the package, so it always reads the
+  same file as the tray. Based on Microsoft's documentation; not yet checked on a
+  machine.
 - **The version is four segments with a trailing zero** (`0.2.0` → `0.2.0.0`),
   derived from `Cargo.toml`. Partner Center rejects a version already submitted,
   so bumping `Cargo.toml` is part of every resubmission.

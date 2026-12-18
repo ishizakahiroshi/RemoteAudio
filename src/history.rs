@@ -55,6 +55,32 @@ pub fn load(path: &Path) -> std::io::Result<History> {
 pub fn load_or_keep(path: &Path) -> (History, Option<std::io::Error>) {
     match load(path) {
         Ok(history) => (history, None),
+        // Read fine but is not valid TOML: damaged, and it will be just as
+        // damaged at the next start. Keeping it "untouched until the next
+        // start" therefore kept it forever, and recent-order sorting never
+        // worked again. Move it aside (kept for inspection) and start over.
+        Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
+            let aside = path.with_extension("toml.bad");
+            match fs::rename(path, &aside) {
+                Ok(()) => (
+                    History::default(),
+                    Some(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        format!("{e}; moved it to {} and started a new one", aside.display()),
+                    )),
+                ),
+                Err(_) => (
+                    History {
+                        unreadable_on_disk: true,
+                        ..History::default()
+                    },
+                    Some(e),
+                ),
+            }
+        }
+        // Locked by another program, or similar: likely gone by the next
+        // start, so leave the file alone rather than overwrite what may be
+        // perfectly good.
         Err(e) => (
             History {
                 unreadable_on_disk: true,
@@ -166,7 +192,7 @@ mod tests {
     }
 
     #[test]
-    fn a_history_file_that_cannot_be_read_is_not_overwritten() {
+    fn a_damaged_history_file_is_set_aside_and_replaced() {
         let scratch = Scratch::new();
         let path = scratch.path();
         let original = "last_used = [not toml";
@@ -176,16 +202,21 @@ mod tests {
         assert!(error.is_some(), "the damage has to be reported");
         assert!(history.last_used.is_empty());
 
-        // The first device switch after such a start.
-        history.touch("device-1");
-        assert!(save(&path, &history).is_err());
+        // Its contents are kept, beside it, rather than overwritten.
+        let aside = path.with_extension("toml.bad");
         assert_eq!(
-            fs::read_to_string(&path).expect("read history"),
-            original,
-            "the file on disk must be left as it was"
+            fs::read_to_string(&aside).expect("read the set-aside copy"),
+            original
         );
-        // This run still remembers the switch.
-        assert!(history.last_used_at("device-1").is_some());
+
+        // And history works again from the first switch — it used to stay
+        // unwritable for as long as the damaged file existed.
+        history.touch("device-1");
+        save(&path, &history).expect("save the fresh history");
+        assert!(load(&path)
+            .expect("load")
+            .last_used_at("device-1")
+            .is_some());
     }
 
     #[test]

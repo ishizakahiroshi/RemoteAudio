@@ -28,8 +28,8 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
 use windows::Win32::UI::Shell::{
     FOLDERID_Desktop, SHGetKnownFolderPath, Shell_NotifyIconW, KF_FLAG_DEFAULT, NIF_ICON,
-    NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NIM_SETVERSION, NOTIFYICONDATAW,
-    NOTIFYICON_VERSION,
+    NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NIM_SETVERSION, NINF_KEY, NIN_SELECT,
+    NOTIFYICONDATAW, NOTIFYICON_VERSION,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu,
@@ -38,8 +38,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     RegisterWindowMessageW, SetForegroundWindow, SetTimer, SetWindowLongPtrW, TrackPopupMenu,
     TranslateMessage, GWLP_USERDATA, HICON, HMENU, MENU_ITEM_FLAGS, MF_GRAYED, MF_POPUP,
     MF_SEPARATOR, MF_STRING, MSG, SM_CXSMICON, SM_CYSMICON, TPM_LEFTALIGN, TPM_RETURNCMD,
-    TPM_RIGHTBUTTON, WINDOW_EX_STYLE, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_DESTROY,
-    WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_OVERLAPPED,
+    TPM_RIGHTBUTTON, WINDOW_EX_STYLE, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_DESTROY, WM_LBUTTONUP,
+    WM_NULL, WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_OVERLAPPED,
 };
 
 use crate::assets;
@@ -147,10 +147,17 @@ pub fn run(handle: supervisor::Handle) -> std::io::Result<()> {
             config_path,
             last_tooltip: String::new(),
             shares: Vec::new(),
+            icon_added: false,
+            last_open: None,
         }));
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, &*tray as *const RefCell<Tray> as isize);
 
-        tray.borrow().add_icon()?;
+        // A refusal here is not fatal. At logon Explorer's notification area can
+        // still be coming up; returning an error would leave the server running
+        // with no icon and nothing pumping this window, so the retry on the
+        // timer tick and on `TaskbarCreated` could never happen. Keep the loop
+        // and let those bring the icon in.
+        tray.borrow_mut().try_add_icon();
         tray.borrow_mut().refresh_tooltip();
         SetTimer(hwnd, TIMER_ID, TIMER_MS, None);
 
@@ -217,7 +224,18 @@ struct Tray {
     /// index plus [`ID_SHARE_BASE`], so this has to survive until the click is
     /// handled.
     shares: Vec<ShareEntry>,
+    /// Whether the shell currently holds our icon. False until the first
+    /// successful `NIM_ADD`, and again after one fails; the timer retries.
+    icon_added: bool,
+    /// When the UI was last opened from the icon. One double-click arrives as
+    /// two button-ups (and Enter as two key-selects on some shells); without
+    /// this each of them opened another browser tab.
+    last_open: Option<std::time::Instant>,
 }
+
+/// Opens from the icon closer together than this are one gesture, not two.
+/// Long enough to cover a double-click at any sane system setting.
+const OPEN_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(1000);
 
 impl Tray {
     // ---- icon ---------------------------------------------------------------
@@ -252,6 +270,24 @@ impl Tray {
         Ok(())
     }
 
+    /// `add_icon`, remembering whether it took. On success the cached tooltip
+    /// is forgotten: a freshly added icon carries an empty one, and the cache
+    /// would otherwise make `refresh_tooltip` skip writing the real text.
+    fn try_add_icon(&mut self) {
+        match self.add_icon() {
+            Ok(()) => {
+                self.icon_added = true;
+                self.last_tooltip.clear();
+            }
+            Err(e) => {
+                if self.icon_added {
+                    eprintln!("[tray] {e}; retrying");
+                }
+                self.icon_added = false;
+            }
+        }
+    }
+
     fn remove_icon(&self) {
         let data = self.base_data();
         unsafe {
@@ -259,7 +295,23 @@ impl Tray {
         }
     }
 
+    /// Open the Web UI for a click on the icon, once per gesture.
+    fn open_ui_from_icon(&mut self) {
+        let now = std::time::Instant::now();
+        if self
+            .last_open
+            .is_some_and(|at| now.duration_since(at) < OPEN_DEBOUNCE)
+        {
+            return;
+        }
+        self.last_open = Some(now);
+        self.open_ui();
+    }
+
     fn refresh_tooltip(&mut self) {
+        if !self.icon_added {
+            return;
+        }
         let cfg = load_config(&self.config_path);
         let state = self.strings.get(self.supervisor.state().lang_key());
         let address = listening_address(&cfg);
@@ -298,6 +350,12 @@ impl Tray {
             return "tray.setup.failedBody";
         };
         let packaged = crate::autostart::packaged();
+        // Started out of a zip (or anything else under %TEMP%): a logon entry
+        // and a program-scoped firewall rule naming this path would both stop
+        // working once the folder is cleaned up. Say so instead of writing them.
+        if !packaged && crate::autostart::in_temp_dir(&exe) {
+            return "tray.setup.tempBody";
+        }
 
         // The Store build has neither half to do: `windows.startupTask` and
         // `windows.firewallRules` in the package manifest already did both, at
@@ -664,19 +722,32 @@ unsafe fn handle(tray: &mut Tray, msg: u32, lparam: LPARAM) {
         // one message where NIM_ADD after a successful add is expected rather
         // than an error. The fresh icon carries no tooltip, so refresh right
         // away instead of waiting out the timer tick.
-        if let Err(e) = tray.add_icon() {
-            eprintln!("[tray] re-adding the icon after a shell restart failed: {e}");
-        }
+        tray.try_add_icon();
         tray.refresh_tooltip();
         return;
     }
     match msg {
         WM_TRAY => match lparam.0 as u32 {
             WM_RBUTTONUP | WM_CONTEXTMENU => tray.show_menu(),
-            WM_LBUTTONUP | WM_LBUTTONDBLCLK => tray.open_ui(),
+            // A click, or the keyboard's Enter/Space on the focused icon. Not
+            // WM_LBUTTONDBLCLK: a double-click already delivers two button-ups,
+            // and `open_ui_from_icon` folds those into one open.
+            WM_LBUTTONUP | NIN_SELECT => tray.open_ui_from_icon(),
+            m if m == NIN_SELECT | NINF_KEY => tray.open_ui_from_icon(),
             _ => {}
         },
-        WM_TIMER => tray.refresh_tooltip(),
+        WM_TIMER => {
+            // Ctrl+C in the console this was started from: the monitor is
+            // already unwinding, so close the window and let `run` return.
+            if supervisor::shutdown_requested() {
+                let _ = DestroyWindow(tray.hwnd);
+                return;
+            }
+            if !tray.icon_added {
+                tray.try_add_icon();
+            }
+            tray.refresh_tooltip();
+        }
         _ => {}
     }
 }
@@ -812,6 +883,16 @@ fn address_of(url: &str) -> &str {
 /// there is no NIC yet, it falls back to the host's own URL. No token — a
 /// tooltip is on screen whenever the pointer drifts past.
 fn listening_address(cfg: &Config) -> String {
+    // A specific address in `bind` is the only one the server answers on, so
+    // that is the one to show — the first NIC could be a different one.
+    if let Ok(ip) = config::parse_bind(&cfg.server.bind) {
+        if !ip.is_unspecified() && !ip.is_loopback() {
+            return match ip {
+                std::net::IpAddr::V6(v6) => format!("[{v6}]:{}", cfg.server.port),
+                std::net::IpAddr::V4(v4) => format!("{v4}:{}", cfg.server.port),
+            };
+        }
+    }
     if cfg.lan_exposed() {
         let mut nics = net::list_lan_ipv4();
         nics.sort_by_key(|(iface, _)| net::is_virtual_iface(iface));
@@ -825,10 +906,11 @@ fn listening_address(cfg: &Config) -> String {
         .to_string()
 }
 
+/// What the tray reads on every tick and click. Read-only on purpose: it runs
+/// once a second, and `load_or_init` writes (see `config::load_readonly`).
+/// Edits go through `Tray::edit_config`, which does load and save.
 fn load_config(path: &Path) -> Config {
-    config::load_or_init(path)
-        .map(|(cfg, _)| cfg)
-        .unwrap_or_default()
+    config::load_readonly(path).unwrap_or_default()
 }
 
 /// The Stop/Start item for a menu opened while the supervisor is in `state`:
@@ -889,6 +971,18 @@ mod tests {
         cfg.server.bind = "127.0.0.1".to_string();
         cfg.server.port = 17650;
         assert_eq!(listening_address(&cfg), "127.0.0.1:17650");
+    }
+
+    #[test]
+    fn a_specific_bind_address_is_the_one_shown() {
+        // Bound to one NIC: the server answers only there, whatever NIC sorts
+        // first on this machine.
+        let mut cfg = Config::default();
+        cfg.server.bind = "192.0.2.10".to_string();
+        assert_eq!(listening_address(&cfg), "192.0.2.10:17650");
+
+        cfg.server.bind = "2001:db8::5".to_string();
+        assert_eq!(listening_address(&cfg), "[2001:db8::5]:17650");
     }
 
     #[test]

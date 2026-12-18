@@ -144,7 +144,11 @@ function t(key, params) {
   if (s == null) s = key; // fall back to the key so missing translations are visible
   if (params) {
     for (const [k, v] of Object.entries(params)) {
-      s = s.replaceAll("{" + k + "}", String(v));
+      // A function replacer, not a string: a string replacement treats `$&`,
+      // `$'` and friends specially, which would mangle a device name or an
+      // error message that happens to contain them.
+      const value = String(v);
+      s = s.replaceAll("{" + k + "}", () => value);
     }
   }
   return s;
@@ -186,6 +190,8 @@ async function api(path, opts = {}) {
     const typed = document.getElementById("tokenInput")?.value || "";
     const entering = !state.needsToken;
     state.needsToken = true;
+    // A Bluetooth retry chain must not keep sending tokenless requests.
+    state.btPending = null;
     // Polling has to stop here and stay stopped: every further cycle would
     // render() over the token box the guest is typing into. stopPolling is
     // idempotent, and the parallel requests inside one poll cycle can all
@@ -290,39 +296,54 @@ async function setDefault(deviceId) {
    answers once Windows has the request; whether the speaker went along with it
    only shows in the device list, so the outcome is read from polling — see
    settleBluetoothRequest. */
+// Each request gets its own number, so a retry chain left over from an earlier
+// request for the same speaker can tell it is no longer the live one.
+let btSeq = 0;
+
 async function requestBluetooth(deviceId, action) {
   if (state.btPending) return;
-  state.btPending = { id: deviceId, action, until: Date.now() + BT_WAIT_MS };
+  const seq = ++btSeq;
+  state.btPending = { seq, id: deviceId, action, until: Date.now() + BT_WAIT_MS };
   render();
-  if (!(await sendBluetoothRequest(deviceId, action))) return;
+  if (!(await sendBluetoothRequest(seq))) return;
   // A speaker busy with something else (an Echo playing an Alexa group, for
   // one) ignores a single connect request but answers a repeated one: on the
   // host it took 8 requests, 3 s apart, and 22 s. So keep asking — and keep
   // looking sooner than the regular poll — until it answers or the wait runs
   // out. A disconnect is only watched, not repeated.
   const tick = async () => {
-    if (!stillPending(deviceId, action)) return;
+    if (!btLive(seq)) return;
+    // Lost the token (a 401 or "Re-enter token"): the entry form owns the
+    // screen now, so stop without polling or rendering over it.
+    if (state.needsToken) { state.btPending = null; return; }
     await pollOnce();
-    if (!stillPending(deviceId, action)) return;
-    if (action === "connect" && !(await sendBluetoothRequest(deviceId, action))) return;
+    if (!btLive(seq)) return;
+    // The deadline is checked here too: pollOnce only settles the request
+    // when the device list actually arrived.
+    if (Date.now() > state.btPending.until) { expireBluetoothRequest(); return; }
+    if (state.btPending.action === "connect" && !(await sendBluetoothRequest(seq))) return;
     setTimeout(tick, BT_RETRY_MS);
   };
   setTimeout(tick, 1000);
 }
 
-function stillPending(deviceId, action) {
-  const p = state.btPending;
-  return !!p && p.id === deviceId && p.action === action;
+function btLive(seq) {
+  return !!state.btPending && state.btPending.seq === seq;
 }
 
-async function sendBluetoothRequest(deviceId, action) {
+async function sendBluetoothRequest(seq) {
+  const p = state.btPending;
   try {
-    await api("/api/devices/" + encodeURIComponent(deviceId) + "/" + action, {
+    await api("/api/devices/" + encodeURIComponent(p.id) + "/" + p.action, {
       method: "POST",
     });
-    return true;
+    return btLive(seq);
   } catch (e) {
+    if (!btLive(seq)) return false;
     state.btPending = null;
+    // A 401 has already switched to the token form; a toast and a render
+    // here would wipe what the guest is typing.
+    if (e.message === "unauthorized") return false;
     toast(t("toast.btFailed", { msg: e.message }), "err");
     render();
     return false;
@@ -332,15 +353,24 @@ async function sendBluetoothRequest(deviceId, action) {
 function settleBluetoothRequest() {
   const p = state.btPending;
   if (!p) return;
+  // A speaker can drop out of the list for a moment while Windows rebuilds
+  // its endpoint; only the deadline ends the wait, not a missing entry.
   const d = state.devices.find((x) => x.id === p.id);
   const done = d && (p.action === "connect" ? d.state === "active" : d.state !== "active");
   if (done) {
     state.btPending = null;
     toast(t(p.action === "connect" ? "toast.btConnected" : "toast.btDisconnected", { name: d.name }));
-  } else if (!d || Date.now() > p.until) {
-    state.btPending = null;
-    toast(t(p.action === "connect" ? "toast.btConnectTimeout" : "toast.btDisconnectTimeout"), "err");
+  } else if (Date.now() > p.until) {
+    expireBluetoothRequest();
   }
+}
+
+function expireBluetoothRequest() {
+  const p = state.btPending;
+  if (!p) return;
+  state.btPending = null;
+  toast(t(p.action === "connect" ? "toast.btConnectTimeout" : "toast.btDisconnectTimeout"), "err");
+  render();
 }
 
 /* Ask the host to restart its server. The reply arrives before the process dies
@@ -376,6 +406,10 @@ function clearToken() {
   state.about = null;
   state.about_build = null;
   state.pendingId = null;
+  // Ends any Bluetooth retry chain: without this its next tick would poll
+  // with no token, succeed on loopback and drop the user back on the device
+  // list with regular polling still stopped.
+  state.btPending = null;
   state.needsToken = true;
   stopPolling();
   render();

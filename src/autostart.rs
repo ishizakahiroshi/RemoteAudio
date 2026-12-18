@@ -45,6 +45,33 @@ pub fn command_value(exe: &Path) -> String {
     format!("\"{}\" supervise", exe.display())
 }
 
+/// Whether `exe` lives under the user's temporary folder — typically because it
+/// was started straight out of a zip opened in Explorer, which extracts to
+/// `%TEMP%\Temp1_<zip>\`. A logon entry or firewall rule naming that path breaks
+/// silently the day the folder is cleaned up, so neither is written from there.
+/// Both paths are canonicalized first: `temp_dir()` can come back in 8.3 form
+/// while `current_exe()` does not.
+pub fn in_temp_dir(exe: &Path) -> bool {
+    let (Ok(exe), Ok(temp)) = (
+        std::fs::canonicalize(exe),
+        std::fs::canonicalize(std::env::temp_dir()),
+    ) else {
+        return false;
+    };
+    path_is_under(&exe, &temp)
+}
+
+/// Case-insensitive, component-wise "is `path` inside `dir`" (Windows paths).
+fn path_is_under(path: &Path, dir: &Path) -> bool {
+    let lower = |p: &Path| std::path::PathBuf::from(p.to_string_lossy().to_lowercase());
+    lower(path).starts_with(lower(dir))
+}
+
+/// The message `install` fails with for an executable under the temp folder.
+pub const TEMP_LOCATION_MESSAGE: &str =
+    "RemoteAudio.exe is running from a temporary folder (for example straight out of a zip). \
+     Move it to a folder you keep, start it from there, and register autostart again";
+
 /// Whether this process was started from an MSIX package (the Store build).
 ///
 /// Three things follow from it, and all three are the opposite of what the
@@ -142,6 +169,12 @@ pub fn install(exe: &Path) -> io::Result<Installed> {
             "current executable path is not absolute",
         ));
     }
+    if in_temp_dir(exe) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            TEMP_LOCATION_MESSAGE,
+        ));
+    }
 
     let value = command_value(exe);
     let data: Vec<u16> = value.encode_utf16().chain(std::iter::once(0)).collect();
@@ -168,6 +201,74 @@ pub fn install(exe: &Path) -> io::Result<Installed> {
         return Err(registry_error(close_status));
     }
     Ok(Installed::RunValue(value))
+}
+
+/// The executable a stored Run command starts: the quoted first part, or the
+/// text up to the first space when it is not quoted.
+fn run_command_exe(command: &str) -> &str {
+    let command = command.trim();
+    match command.strip_prefix('"') {
+        Some(rest) => rest.split('"').next().unwrap_or(rest),
+        None => command.split(' ').next().unwrap_or(command),
+    }
+}
+
+/// Whether a stored Run command needs rewriting for this build: it is the v0.1
+/// shape (`audioremote.exe serve --no-open`), or it points at an executable
+/// that no longer exists. A v0.2 entry for a copy that still exists elsewhere is
+/// somebody's deliberate choice and is left alone.
+fn run_value_is_stale(command: &str, exe_exists: impl Fn(&Path) -> bool) -> bool {
+    let exe = Path::new(run_command_exe(command));
+    let v01_name = exe
+        .file_name()
+        .is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case("audioremote.exe"));
+    let v01_args = command.trim_end().ends_with(" serve --no-open");
+    v01_name || v01_args || !exe_exists(exe)
+}
+
+/// Bring a logon entry written by an older build up to date.
+///
+/// v0.1 registered `"…\audioremote.exe" serve --no-open`. v0.2 renamed the
+/// executable everywhere and starts at logon through `supervise`, but nothing
+/// read the old entry back: after an update it either pointed at a file that
+/// was gone — so nothing started at sign-in, silently — or at a leftover v0.1
+/// that grabbed the port before the new tray could. Only an existing entry is
+/// touched; somebody who never registered autostart gets none.
+#[cfg(windows)]
+pub fn migrate_stale_run_value(exe: &Path) -> io::Result<bool> {
+    use windows::core::w;
+    use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
+    use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_SZ};
+
+    if packaged() || in_temp_dir(exe) {
+        return Ok(false);
+    }
+    let mut buf = vec![0u16; 2048];
+    let mut size = (buf.len() * 2) as u32;
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run"),
+            w!("AudioRemote"),
+            RRF_RT_REG_SZ,
+            None,
+            Some(buf.as_mut_ptr().cast()),
+            Some(&mut size as *mut u32),
+        )
+    };
+    if status == ERROR_FILE_NOT_FOUND {
+        return Ok(false);
+    }
+    if status != ERROR_SUCCESS {
+        return Err(registry_error(status));
+    }
+    let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    let stored = String::from_utf16_lossy(&buf[..len]);
+    if !run_value_is_stale(&stored, |p| p.exists()) {
+        return Ok(false);
+    }
+    install(exe)?;
+    Ok(true)
 }
 
 /// Remove the logon entry. A missing value is success — uninstall is idempotent.
@@ -475,6 +576,80 @@ mod tests {
     /// default ever moves, `packaging/msix/AppxManifest.xml` has to move with it
     /// — this is what makes that impossible to forget.
     #[cfg(windows)]
+    #[test]
+    fn stale_run_values_are_recognised() {
+        let exists = |p: &Path| p == Path::new(r"C:\Tools\RemoteAudio\RemoteAudio.exe");
+        // The v0.1 shape, whether or not the old file is still there.
+        assert!(super::run_value_is_stale(
+            r#""C:\Tools\RemoteAudio\audioremote.exe" serve --no-open"#,
+            exists
+        ));
+        assert!(super::run_value_is_stale(
+            r#""C:\Tools\RemoteAudio\RemoteAudio.exe" serve --no-open"#,
+            exists
+        ));
+        // A v0.2 entry pointing at a file that is gone.
+        assert!(super::run_value_is_stale(
+            r#""C:\Gone\RemoteAudio.exe" supervise"#,
+            exists
+        ));
+        // A current entry for a copy that exists is left alone.
+        assert!(!super::run_value_is_stale(
+            r#""C:\Tools\RemoteAudio\RemoteAudio.exe" supervise"#,
+            exists
+        ));
+        // What `command_value` writes is never stale for an existing exe.
+        let current = command_value(Path::new(r"C:\Tools\RemoteAudio\RemoteAudio.exe"));
+        assert!(!super::run_value_is_stale(&current, exists));
+    }
+
+    #[test]
+    fn run_command_exe_handles_quoted_and_bare_commands() {
+        assert_eq!(
+            super::run_command_exe(r#""C:\Program Files\X\RemoteAudio.exe" supervise"#),
+            r"C:\Program Files\X\RemoteAudio.exe"
+        );
+        assert_eq!(
+            super::run_command_exe(r"C:\X\audioremote.exe serve --no-open"),
+            r"C:\X\audioremote.exe"
+        );
+    }
+
+    #[test]
+    fn temp_folder_check_is_case_insensitive_and_component_wise() {
+        let temp = Path::new(r"X:\Profile\Temp");
+        assert!(super::path_is_under(
+            Path::new(r"X:\Profile\Temp\Temp1_RemoteAudio.zip\RemoteAudio.exe"),
+            temp
+        ));
+        assert!(super::path_is_under(
+            Path::new(r"x:\profile\temp\x\RemoteAudio.exe"),
+            temp
+        ));
+        // A sibling whose name merely starts the same way is not inside.
+        assert!(!super::path_is_under(
+            Path::new(r"X:\Profile\TempTools\RemoteAudio.exe"),
+            temp
+        ));
+        assert!(!super::path_is_under(
+            Path::new(r"C:\Tools\RemoteAudio\RemoteAudio.exe"),
+            temp
+        ));
+    }
+
+    #[test]
+    fn an_exe_in_the_real_temp_folder_is_detected() {
+        let dir =
+            std::env::temp_dir().join(format!("audioremote-tempcheck-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("create dir");
+        let exe = dir.join("RemoteAudio.exe");
+        std::fs::write(&exe, b"").expect("write placeholder");
+        let detected = super::in_temp_dir(&exe);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(detected);
+        assert!(!super::in_temp_dir(&std::env::current_dir().expect("cwd")));
+    }
+
     #[test]
     fn packaged_firewall_port_matches_the_default() {
         assert_eq!(

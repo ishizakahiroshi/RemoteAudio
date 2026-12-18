@@ -151,12 +151,17 @@
   "tray.alreadyRunning.title": "Remote Audio is already running",
   "tray.alreadyRunning.body": "Its icon is in the notification area, to the left of the clock. If you cannot see it, click the \"^\" button to show hidden icons.\n\nA second copy cannot use the listening port, so it can do nothing. Closing this window ends it; the first one keeps running.",
 
+  "tray.cannotStart.title": "Remote Audio could not start",
+  "tray.cannotStart.configBody": "The settings file could not be read.\n\n{detail}\n\nSettings file: {path}\n\nFix the typo (Notepad is fine) and start Remote Audio again. If you are not sure how, rename the file to set it aside: the next start creates a fresh one with the defaults (and a new connection token).",
+  "tray.cannotStart.otherBody": "Starting up failed.\n\n{detail}\n\nSettings file: {path}\n\nIf starting again fails the same way, restart the PC and try once more.",
+
   "tray.callout.here": "Remote Audio lives here",
 
   "tray.setup.doneTitle": "Remote Audio setup",
   "tray.setup.doneBody": "Start at logon is on and LAN access is allowed. The share URL, including its connection token, is on your clipboard — paste it into the browser on your other machine.\n\nClose this window and an arrow will point at Remote Audio's icon. That icon is how you open it from now on.",
   "tray.setup.noFirewallBody": "Start at logon is on and the share URL, including its connection token, is on your clipboard. LAN access was not allowed, so other machines may not reach this host yet.\n\nClose this window and an arrow will point at Remote Audio's icon. That icon is how you open it from now on.",
   "tray.setup.noShareBody": "Start at logon is on. There is no share URL to copy yet — LAN access is off, or there is no usable token.\n\nClose this window and an arrow will point at Remote Audio's icon. That icon is how you open it from now on.",
+  "tray.setup.tempBody": "Remote Audio is running from a temporary folder (for example straight out of a zip), so autostart and LAN access were not registered. Move RemoteAudio.exe to a folder you keep (Documents, for example), start it from there and run the setup again.\n\nWhen you close this window, an arrow will point to the Remote Audio icon.",
   "tray.setup.failedBody": "Setup did not finish. Run `RemoteAudio.exe --install-autostart` from a terminal.\n\nRemote Audio itself is running. Close this window and an arrow will point at its icon.",
   "tray.setup.packagedBody": "The share URL, including its connection token, is on your clipboard — paste it into the browser on your other machine.\n\nStart at sign-in and LAN access are both on already in the Store edition (start at sign-in can be switched off in Task Manager → Startup apps).\n\nClose this window and an arrow will point at Remote Audio's icon. That icon is how you open it from now on.",
   "tray.setup.packagedNoShareBody": "There is no share URL to copy yet — LAN access is off, or there is no usable token.\n\nStart at sign-in and LAN access are both on already in the Store edition.\n\nClose this window and an arrow will point at Remote Audio's icon. That icon is how you open it from now on.",
