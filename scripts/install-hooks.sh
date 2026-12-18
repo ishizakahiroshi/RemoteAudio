@@ -29,3 +29,4 @@ git config core.hooksPath .githooks
 
 printf '%s\n' "OK: hooks active (core.hooksPath = .githooks)"
 printf '%s\n' "    pre-commit: .githooks/pre-commit"
+printf '%s\n' "    requires gitleaks on PATH (the hook stops the commit without it)"

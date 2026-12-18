@@ -207,6 +207,22 @@ pub fn already_running(strings: &Strings) {
     );
 }
 
+/// Tell somebody who launched the resident app why it is not starting.
+///
+/// The release build has no console, and the resident launch (double-click,
+/// sign-in) has nobody watching stderr either, so without this a typo in
+/// `config.toml` looked exactly like the app not existing.
+pub fn cannot_start(strings: &Strings, body_key: &str, path: &str, detail: &str) {
+    show(
+        strings,
+        &strings.get("tray.cannotStart.title"),
+        &strings.format(body_key, &[("path", path), ("detail", detail)]),
+        &[],
+        None,
+        None,
+    );
+}
+
 /// The one call to `TaskDialogIndirect`. Returns whether the dialog appeared.
 fn show(
     strings: &Strings,

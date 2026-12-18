@@ -62,6 +62,10 @@ jobs:
           test "$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].version')" = "$version"
           test "$(node -p "require('./package.json').version")" = "$version"
           test "$(node -p "require('./npm/platforms/win32-x64/package.json').version")" = "$version"
+          # The root package pins the platform package by exact version. Left
+          # behind, `audioremote@<new>` installs the old binary, which since
+          # v0.2 has the wrong file name and fails to start for every user.
+          test "$(node -p "require('./package.json').optionalDependencies['@ishizakahiroshi/audioremote-win32-x64']")" = "$version"
       - name: Require a green Validate run for this commit
         shell: bash
         env:
@@ -220,6 +224,7 @@ jobs:
           version="${RELEASE_TAG#v}"
           package_version=$(node -p "require('./package.json').version")
           test "$version" = "$package_version"
+          test "$(node -p "require('./package.json').optionalDependencies['@ishizakahiroshi/audioremote-win32-x64']")" = "$version"
           cp README.md LICENSE npm/platforms/win32-x64/
       - name: Verify npm CLI supports Trusted Publishing
         run: |

@@ -101,6 +101,14 @@ pub fn request_shutdown() {
     SHUTDOWN.store(true, Ordering::SeqCst);
 }
 
+/// Whether [`request_shutdown`] has been called. The tray polls this: Ctrl+C
+/// arrives on a thread of Windows' choosing and has no way into the tray's
+/// message loop, which would otherwise keep the process alive after the
+/// monitor had stopped.
+pub fn shutdown_requested() -> bool {
+    SHUTDOWN.load(Ordering::SeqCst)
+}
+
 /// What the supervisor is doing right now. The tray tooltip renders exactly
 /// this and nothing else, so anything the user needs to see has to be a variant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -164,7 +172,7 @@ impl Handle {
     }
 }
 
-/// Delay before restart attempt `attempt` (1-based): 1s, 2s, 4s, 8s, 16s, then
+/// Delay before restart attempt `attempt` (1-based): 1, 2, 4, 8, 16 seconds, then
 /// flat.
 ///
 /// A pure function of the attempt count — no clock, no state — so the schedule
@@ -291,17 +299,21 @@ impl Monitor {
         self.set_state(SupervisorState::Stopped);
     }
 
-    /// Act on anything a child asked for since the last pass.
-    ///
-    /// Collected before handling because `handle` takes `&mut self` and the
-    /// receiver lives there too. Returns `false` when the monitor should exit.
+    /// Act on the first thing a child asked for since the last pass, and drop
+    /// the rest (see below). Returns `false` when the monitor should exit.
     fn drain_child_requests(&mut self) -> bool {
-        let pending: Vec<Request> = self.child_rx.try_iter().collect();
-        for request in pending {
-            if !self.handle(request) {
-                return false;
-            }
+        let Ok(request) = self.child_rx.try_recv() else {
+            return true;
+        };
+        if !self.handle(request) {
+            return false;
         }
+        // Everything a child sends is a generation change (today: only
+        // Restart), and whatever is still queued came from the child that was
+        // just replaced. Two `/api/restart` calls inside its grace period used
+        // to restart twice — the second one killing the fresh server the first
+        // had just started.
+        self.discard_child_requests();
         true
     }
 
@@ -355,6 +367,13 @@ impl Monitor {
     }
 
     fn tick(&mut self) {
+        // Ctrl+C reaches the child too (it shares our console), so its exit
+        // here is the shutdown, not a crash. Judged as a crash it would count
+        // against the budget — and during probation, roll a perfectly good
+        // new build back. The loop sees the flag and exits on its next pass.
+        if SHUTDOWN.load(Ordering::SeqCst) {
+            return;
+        }
         if let Some(child) = self.child.as_mut() {
             match child.try_wait() {
                 // Still alive: nothing to do beyond seeing out any probation.
@@ -465,9 +484,18 @@ impl Monitor {
                         continue;
                     }
                     // Goes nowhere in a release build, where the supervisor has
-                    // no stdio handle of its own — `println!` is a no-op there,
-                    // not an error. In `cargo run` it lands in the terminal.
-                    println!("{}", crate::sanitize_terminal_text(&line));
+                    // no stdio handle of its own. In `cargo run` it lands in
+                    // the terminal. Not `println!`: that panics when stdout is
+                    // a pipe whose reader has gone (`supervise | more` closed,
+                    // a launcher that exited), and with panic=abort the whole
+                    // supervisor — tray, server and all — would go with it.
+                    // Echoing is best effort; the line is simply dropped.
+                    use std::io::Write;
+                    let _ = writeln!(
+                        std::io::stdout().lock(),
+                        "{}",
+                        crate::sanitize_terminal_text(&line)
+                    );
                 }
             })
             .map(|_| ())
@@ -479,8 +507,9 @@ impl Monitor {
     ///
     /// Only ever called with no child running: the exe is a mapped image while a
     /// process runs it, and Windows will not let it be replaced. It *will* let
-    /// it be renamed, which is what makes the whole scheme work — see
-    /// `docs/local/pending_remote-restart-from-guest.md`.
+    /// it be renamed, which is what makes the whole scheme work: the running
+    /// exe is moved aside to a backup name, the staged one takes its name, and
+    /// the next child starts from it.
     ///
     /// Note what this does not do: the *supervisor's* own image is the file we
     /// just renamed away, so this process keeps running the old code until the

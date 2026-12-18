@@ -41,7 +41,9 @@ if (-not $isAdmin) {
   exit 1
 }
 
-$pkg = Get-AppxPackage *audioremote* | Select-Object -First 1
+# Identity の Name（AppxManifest.xml）で名指しする。以前の `*audioremote*` は、
+# 名前を ishizakahiroshi.RemoteAudio に変えたあと何にも当たらなくなっていた。
+$pkg = Get-AppxPackage -Name 'ishizakahiroshi.RemoteAudio' | Select-Object -First 1
 if (-not $pkg) {
   Write-Host "MSIX パッケージが見つかりません。先に sideload してください:" -ForegroundColor Red
   Write-Host "  pwsh -NoProfile -File packaging\msix\build-msix.ps1 -Install" -ForegroundColor Red

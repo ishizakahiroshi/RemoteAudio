@@ -91,8 +91,8 @@ Windows 11 ホスト（ホスト）の**既定音声出力デバイス**を、�
 
 書く瞬間の責務（固有名詞の一般化・fixture は合成データ等）は上記「AI 作業共通ルール」の参照先に従う。このリポジトリ固有の配線は以下:
 
-- scanner: doxguard と gitleaks（手動実行: `node scripts/secrets-scan.dual.mjs --native-only --staged`）
-- layer 2: `.githooks/pre-commit`（`core.hooksPath = .githooks` で有効化。第三者 clone 時は `bash scripts/install-hooks.sh` または `pwsh scripts/install-hooks.ps1`）
+- scanner: gitleaks（layer 2 で必須）と doxguard（layer 2 では試用版を有効にしたときだけ。`node scripts/secrets-scan.dual.mjs --native-only --staged` は Linux 版の doxguard 前提で、CI 用。Windows では動かない）
+- layer 2: `.githooks/pre-commit`（`core.hooksPath = .githooks` で有効化。第三者 clone 時は `bash scripts/install-hooks.sh` または `pwsh scripts/install-hooks.ps1`）。staged を `gitleaks git --staged` で検査し、gitleaks が無ければコミットを止める
 - layer 3: `.github/workflows/secrets-scan.yml`（server-side backstop）
 - layer 4: release skill 側で kb 全文突き合わせ
 - env（full coverage に必要・未設定なら構造 regex のみで継続）: `KB_ROOT` / `FAMILY_ROOT`。設定詳細は doxguard の README

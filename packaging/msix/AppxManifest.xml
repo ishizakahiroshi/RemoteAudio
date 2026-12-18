@@ -21,10 +21,11 @@
 <Package
   xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
   xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+  xmlns:uap3="http://schemas.microsoft.com/appx/manifest/uap/windows10/3"
   xmlns:desktop="http://schemas.microsoft.com/appx/manifest/desktop/windows10"
   xmlns:desktop2="http://schemas.microsoft.com/appx/manifest/desktop/windows10/2"
   xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
-  IgnorableNamespaces="uap desktop desktop2 rescap">
+  IgnorableNamespaces="uap uap3 desktop desktop2 rescap">
 
   <Identity
     Name="ishizakahiroshi.RemoteAudio"
@@ -100,6 +101,29 @@
             Enabled="true"
             DisplayName="Remote Audio" />
         </desktop:Extension>
+
+        <!--
+          `RemoteAudio` をコマンドとして使えるようにする実行エイリアス。
+          トークンの add / revoke / list と setup は CLI にしか無いので、これが無いと
+          Store 版の利用者は漏れたトークンを失効させる手段を持たない。トレイと
+          ようこそ画面の文言も `RemoteAudio setup` などを案内している。
+
+          エイリアス経由の起動はパッケージの中で動くので、AppData の仮想化も
+          トレイ本体と同じ見え方になり、同じ config.toml を読み書きする。
+
+          書式は Windows SDK 10.0.26100.0 の UapManifestSchema_v3.xsd
+          （uap3:Extension の AppExecutionAlias）と DesktopManifestSchema.xsd
+          （desktop:ExecutionAlias が uap3:ExecutionAliasChoice の置き換え）で確認した。
+          MakeAppx と実機での確認はまだ。
+        -->
+        <uap3:Extension
+          Category="windows.appExecutionAlias"
+          Executable="RemoteAudio.exe"
+          EntryPoint="Windows.FullTrustApplication">
+          <uap3:AppExecutionAlias>
+            <desktop:ExecutionAlias Alias="RemoteAudio.exe" />
+          </uap3:AppExecutionAlias>
+        </uap3:Extension>
       </Extensions>
     </Application>
   </Applications>

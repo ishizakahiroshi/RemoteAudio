@@ -115,25 +115,31 @@ impl HostAllowlist {
         if header_str(headers, header::HOST.as_str()).is_none() {
             return false;
         }
-        self.refresh() && host_allowed(headers, &self.current())
+        // Look again whether or not this call did the rebuild: when requests
+        // for a just-gained address arrive together, one rebuilds and the rest
+        // wait for it (see `refresh`) and then find the address in the list.
+        self.refresh();
+        host_allowed(headers, &self.current())
     }
 
-    /// Rebuild the list unless another request is doing it or the last rebuild
-    /// was too recent. True when this call rebuilt it.
-    fn refresh(&self) -> bool {
-        let Ok(mut last) = self.last_refresh.try_lock() else {
-            return false;
-        };
+    /// Rebuild the list unless the last rebuild was too recent.
+    ///
+    /// Waits for a rebuild another request has in progress instead of giving
+    /// up on it: with `try_lock` the losers of that race answered 403 for an
+    /// address the winner was at that moment adding. Rebuilds are still at
+    /// most one per `interval`, so a flood of foreign `Host` values costs one
+    /// enumeration and then a quick lock-and-return each.
+    fn refresh(&self) {
+        let mut last = self.last_refresh.lock().unwrap_or_else(|e| e.into_inner());
         let now = std::time::Instant::now();
         if let Some(previous) = *last {
             if now.duration_since(previous) < self.interval {
-                return false;
+                return;
             }
         }
         *last = Some(now);
         let fresh = (self.rebuild)();
         *self.hosts.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(fresh);
-        true
     }
 }
 
@@ -1236,6 +1242,43 @@ mod tests {
         );
         // A host name is still never this host's address.
         assert!(!list.allows(&headers(&[("host", "evil.example:17650")])));
+    }
+
+    #[test]
+    fn requests_racing_a_rebuild_wait_for_it_instead_of_refusing() {
+        // The rebuild takes a moment (it enumerates NICs). A second request
+        // for the newly gained address arriving meanwhile must be let in once
+        // the first one's rebuild lands, not refused because it lost the race.
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let joined = Arc::new(AtomicBool::new(false));
+        let list = Arc::new(HostAllowlist::with_interval(
+            {
+                let joined = joined.clone();
+                move || {
+                    let mut set: HashSet<String> =
+                        ["127.0.0.1:17650".to_string()].into_iter().collect();
+                    if joined.load(Ordering::SeqCst) {
+                        std::thread::sleep(Duration::from_millis(200));
+                        set.insert("192.0.2.10:17650".to_string());
+                    }
+                    set
+                }
+            },
+            Duration::from_secs(3600),
+        ));
+        // Let the startup build age past nothing: force the next rebuild due.
+        *list.last_refresh.lock().unwrap() = None;
+        joined.store(true, Ordering::SeqCst);
+
+        let racers: Vec<_> = (0..4)
+            .map(|_| {
+                let list = list.clone();
+                std::thread::spawn(move || list.allows(&headers(&[("host", "192.0.2.10:17650")])))
+            })
+            .collect();
+        for racer in racers {
+            assert!(racer.join().unwrap(), "a racing request was refused");
+        }
     }
 
     #[test]

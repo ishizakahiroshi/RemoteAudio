@@ -7,7 +7,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmdirSync, symlinkSync, unlinkSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmdirSync, symlinkSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -37,6 +37,35 @@ test("the platform map matches the published package names", () => {
     "@ishizakahiroshi/audioremote-win32-x64",
     "RemoteAudio.exe",
   ]);
+});
+
+test("the root package pins every platform package at its own version", () => {
+  // An exact pin left one version behind installs the old binary — since v0.2
+  // renamed it, one the launcher cannot even find.
+  const root = JSON.parse(readFileSync(join(here, "..", "package.json"), "utf8"));
+  for (const [key, [name]] of Object.entries(PLATFORM_PACKAGES)) {
+    assert.equal(root.optionalDependencies?.[name], root.version, `${name} pin`);
+    const platform = JSON.parse(
+      readFileSync(join(here, "..", "npm", "platforms", key, "package.json"), "utf8"),
+    );
+    assert.equal(platform.name, name);
+    assert.equal(platform.version, root.version, `${name} version`);
+  }
+});
+
+test("both command names the docs use are installed", () => {
+  // README, the tray and the welcome text all say `RemoteAudio …`; npm only
+  // links the root package's bins, not the platform package's.
+  const root = JSON.parse(readFileSync(join(here, "..", "package.json"), "utf8"));
+  assert.equal(root.bin.audioremote, "bin/audioremote.js");
+  assert.equal(root.bin.RemoteAudio, "bin/audioremote.js");
+});
+
+test("the native binary is not started hidden", () => {
+  // SW_HIDE on a GUI-subsystem exe hides its first window: the welcome
+  // dialog, or the console `setup` asks its questions in.
+  const source = readFileSync(launcher, "utf8");
+  assert.doesNotMatch(source, /windowsHide\s*:\s*true/);
 });
 
 test("platformKey joins platform and arch the way the map is keyed", () => {

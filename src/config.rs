@@ -390,6 +390,46 @@ pub fn save(path: &Path, config: &Config) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Read the config **without ever writing it**: no first-run file, no legacy
+/// migration on disk, no replacement token.
+///
+/// For callers that poll — the tray re-reads every second. `load_or_init`
+/// would be wrong there: an editor that saves by truncating and rewriting
+/// shows it an empty file for an instant, which parses as a default config with
+/// no tokens, and `load_or_init` would then mint a token and save — replacing
+/// what the user was in the middle of writing. A missing file reads as the
+/// defaults.
+pub fn load_readonly(path: &Path) -> std::io::Result<Config> {
+    let text = match fs::read_to_string(path) {
+        Ok(s) => s,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Config::default()),
+        Err(e) => return Err(e),
+    };
+    let mut config: Config = toml::from_str(&text).map_err(|e| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("config parse: {e}"),
+        )
+    })?;
+    fold_legacy_token(&mut config);
+    Ok(config)
+}
+
+/// Fold a legacy single `token` into `tokens`, in memory only.
+fn fold_legacy_token(config: &mut Config) {
+    if let Some(legacy) = config.auth.token.take() {
+        let legacy = legacy.trim().to_string();
+        if !legacy.is_empty() && !config.auth.tokens.iter().any(|t| t.token == legacy) {
+            config.auth.tokens.push(TokenEntry {
+                name: "default".to_string(),
+                token: legacy,
+                created_at: now_unix(),
+                revoked: false,
+            });
+        }
+    }
+}
+
 /// Re-read just the `[auth]` section. The running server calls this to pick up
 /// `RemoteAudio token add|revoke` without a restart (see `crate::auth`); it never
 /// writes and never migrates the file — startup already did that.
@@ -403,28 +443,14 @@ pub fn load_auth(path: &Path) -> std::io::Result<AuthConfig> {
     })?;
     // Fold in a legacy single `token` in case the file was restored by hand from
     // an old dev build, so it keeps authenticating until the next save drops it.
-    if let Some(legacy) = config.auth.token.take() {
-        let legacy = legacy.trim().to_string();
-        if !legacy.is_empty() && !config.auth.tokens.iter().any(|t| t.token == legacy) {
-            config.auth.tokens.push(TokenEntry {
-                name: "default".to_string(),
-                token: legacy,
-                created_at: now_unix(),
-                revoked: false,
-            });
-        }
-    }
-    // A file that demands tokens but carries none active must not be honored:
-    // installing it would 401 every non-loopback client until someone repairs
-    // the file by hand. Refusing keeps the server on its last known-good set
-    // (see `crate::auth`). Startup never reaches this because `load_or_init`
-    // mints a replacement before the first `load_auth` ever runs.
-    if config.auth.require_token && config.auth.active_count() == 0 {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "[auth] requires a token but none are active; refusing to lock every client out",
-        ));
-    }
+    fold_legacy_token(&mut config);
+    // A file that demands tokens but has none active is honored as written:
+    // every non-loopback client is refused until a token is added. That is
+    // what revoking the last token means, and keeping the old set instead
+    // would leave a token the user just revoked working indefinitely on a
+    // server that nothing else re-mints for (`RemoteAudio serve`). The host
+    // itself is unaffected — loopback needs no token — so `RemoteAudio token
+    // add` or `setup` there restores LAN access. `crate::auth` warns about it.
     Ok(config.auth)
 }
 
@@ -860,32 +886,54 @@ mod tests {
     }
 
     #[test]
-    fn load_auth_refuses_a_required_but_empty_active_set() {
+    fn load_auth_honors_a_required_but_empty_active_set() {
         let scratch = Scratch::new("lockout");
         let path = scratch.config();
-        // A hand-truncated or half-restored file: valid TOML, zero tokens. The
-        // running server must reject it (and keep its last good set) rather
-        // than 401 every LAN client until the file is repaired.
-        fs::write(&path, "[auth]\nrequire_token = true\n").expect("seed empty auth");
-        assert!(
-            load_auth(&path).is_err(),
-            "required-but-empty must be refused"
-        );
-
-        // The same shape is fine once tokens are not required.
-        fs::write(&path, "[auth]\nrequire_token = false\n").expect("reseed open auth");
-        assert!(load_auth(&path).is_ok());
-
-        // And a revoked-only token set counts as empty.
+        // Revoking the last token: the set is installed as written, so the
+        // revoked token stops matching and nothing else does either. Keeping
+        // the previous set here would leave the revoked token working.
         fs::write(
             &path,
             "[auth]\nrequire_token = true\n\n[[auth.tokens]]\nname = \"old\"\n\
              token = \"ar_live_dead\"\nrevoked = true\n",
         )
-        .expect("reseed revoked-only");
-        assert!(
-            load_auth(&path).is_err(),
-            "all-revoked is still zero active"
+        .expect("seed revoked-only");
+        let auth = load_auth(&path).expect("revoked-only is a valid set");
+        assert!(auth.require_token);
+        assert_eq!(auth.active_count(), 0);
+        assert!(!auth.matches("ar_live_dead"));
+
+        // No tokens at all reads the same way.
+        fs::write(&path, "[auth]\nrequire_token = true\n").expect("seed empty auth");
+        let auth = load_auth(&path).expect("empty is a valid set");
+        assert_eq!(auth.active_count(), 0);
+        assert!(!auth.matches(""));
+    }
+
+    #[test]
+    fn load_readonly_never_writes() {
+        let scratch = Scratch::new("readonly");
+        let path = scratch.config();
+
+        // Missing file: defaults, and still no file afterwards.
+        let cfg = load_readonly(&path).expect("missing reads as defaults");
+        assert!(cfg.auth.tokens.is_empty());
+        assert!(!path.exists(), "load_readonly must not create the file");
+
+        // An empty file (an editor mid-save) parses, and is left exactly as is
+        // — `load_or_init` would mint a token and overwrite it.
+        fs::write(&path, "").expect("truncate");
+        let cfg = load_readonly(&path).expect("empty parses");
+        assert_eq!(cfg.auth.active_count(), 0);
+        assert_eq!(fs::read_to_string(&path).expect("read back"), "");
+
+        // A legacy single token is folded in memory, not on disk.
+        fs::write(&path, "[auth]\ntoken = \"ar_live_legacy\"\n").expect("seed legacy");
+        let cfg = load_readonly(&path).expect("legacy parses");
+        assert_eq!(cfg.share_token(), Some("ar_live_legacy"));
+        assert_eq!(
+            fs::read_to_string(&path).expect("read back"),
+            "[auth]\ntoken = \"ar_live_legacy\"\n"
         );
     }
 
