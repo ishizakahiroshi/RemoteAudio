@@ -176,6 +176,31 @@ POST /api/volume   {"muted": true}
 cannot clobber a level someone changed in Windows a moment earlier. The
 bearer-token, Host-header, allowlist and same-origin checks all apply.
 
+## Bluetooth speakers
+
+A paired Bluetooth speaker stays in the device list even while it is not
+connected. Its card has a **Connect** button that asks Windows to connect to it
+(the same request as the Settings app's Connect); a connected one has
+**Disconnect**, which lets the speaker go back to its other sources. Connecting
+does not change the default output — tap the card afterwards to switch to it.
+
+A speaker that is busy with another source (for example an Echo playing an
+Alexa multi-room group) may ignore the first request, so Connect asks again
+every 3 seconds for up to 45 seconds. On such a speaker, connecting and then
+playing from the PC takes the speaker over, which stops what it was playing.
+
+```text
+POST /api/devices/<id>/connect
+POST /api/devices/<id>/disconnect
+```
+
+Both answer `204` once Windows has the request; whether the speaker accepted
+shows up as the device's `state` in `GET /api/devices`, which also reports
+`"bluetooth": true` for these endpoints. Whether the volume slider changes the
+speaker's own volume depends on the speaker: Windows passes it on only when the
+speaker supports AVRCP Absolute Volume, and otherwise only lowers what the PC
+sends.
+
 ## Start at logon
 
 Register the current executable in the per-user HKCU Run key:

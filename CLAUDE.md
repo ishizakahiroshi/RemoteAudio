@@ -59,6 +59,7 @@ Windows 11 ホスト（ホスト）の**既定音声出力デバイス**を、�
 - **稼働機（ホスト）**: 実際に audioremote を走らせる Windows 11。物理コンソールセッション必須（RDP 不可）。Nest Hub Max / 有線イヤホン等の実デバイスが繋がっている
 - **配線**: 両者は同 LAN 上・物理隣接。ゲストは Hyper-V VM でホストがその Hyper-V ホスト
 - **デプロイ**: RDP のドライブリダイレクト経由でホストのフォルダへ exe を `Copy-Item` するだけ（認証情報不要。実値と前提は `docs/local/setup_host-deploy-pipeline.md`）。**起動はホスト側で行う**。リモートから起動すると別セッションになり実デバイスを掴めないため、ここは自動化しない
+- **控えの名前**: ホストで前の exe を残すときは `.old` 以外の名前にする（例: `RemoteAudio.exe.issue8-v1`）。常駐版は起動のたびに `RemoteAudio.exe.old` と `.old.N` を前の更新の残りとして消す（`supervisor.rs` の `sweep_backups`）ので、`.old` は戻し先にならない
 - **検証**: ゲストのブラウザから `http://<host-lan-ip>:17650/` にアクセスして API と Web UI を検証（loopback から見えるのはゲスト自身の `リモート オーディオ` だけなので実 UX にならない）
 
 ## 主要コマンド
