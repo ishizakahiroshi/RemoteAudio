@@ -11,9 +11,22 @@ if [ "$(git config --local --get doxguard.prerelease.enabled)" = true ]; then
   "$dg_bin" scan --staged --block --strict --config "$dg_config" || exit $?
 fi
 # doxguard prerelease opt-in end
-# layer 2 (per-commit; secrets scanning is doxguard + gitleaks) — non-pnpm path via core.hooksPath = .githooks
-# 設計詳細: docs/local/secrets-scan-design/ (gitignored)
+# layer 2 (per-commit secrets scanning) — non-pnpm path via core.hooksPath = .githooks
 # Activate with: bash scripts/install-hooks.sh  or  pwsh scripts/install-hooks.ps1
+#
+# gitleaks always runs on what is staged. doxguard (above) runs only when its
+# prerelease is enabled locally. Without gitleaks the commit is stopped rather
+# than let through unscanned: a hook that silently scans nothing is what let
+# private paths and LAN addresses reach the public repository before CI
+# caught them (CI's secrets-scan.yml / gitleaks.yml remain the backstop).
+if command -v gitleaks >/dev/null 2>&1; then
+	gitleaks git --staged --redact --no-banner || exit 1
+else
+	echo "secrets-scan: gitleaks is not installed, so the staged changes were not scanned." >&2
+	echo "  Install it (https://github.com/gitleaks/gitleaks/releases, or: winget install gitleaks)" >&2
+	echo "  and commit again. To skip on purpose: git commit --no-verify" >&2
+	exit 1
+fi
 
 # --- omitnix: 生成物の鮮度検査（2026-09-11 追加） ---
 # コミット済みの .omitnix/index.json が、いまのソースと食い違っていたら止める。

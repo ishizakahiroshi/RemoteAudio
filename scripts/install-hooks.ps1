@@ -23,3 +23,4 @@ if (-not (Test-Path .githooks)) {
 
 Write-Host "OK: hooks active (core.hooksPath = .githooks)"
 Write-Host "    pre-commit: .githooks/pre-commit"
+Write-Host "    requires gitleaks on PATH (the hook stops the commit without it)"
