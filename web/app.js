@@ -619,6 +619,7 @@ function h(tag, attrs = {}, ...children) {
     if (k === "onclick") el.addEventListener("click", v);
     else if (k === "oninput") el.addEventListener("input", v);
     else if (k === "onchange") el.addEventListener("change", v);
+    else if (k === "onkeydown") el.addEventListener("keydown", v);
     else if (k === "class") el.className = v;
     else if (k === "html") el.innerHTML = v;
     else el.setAttribute(k, v);
@@ -630,7 +631,42 @@ function h(tag, attrs = {}, ...children) {
   return el;
 }
 
+/** The keyed control that has the keyboard focus, and its text selection.
+ *
+ *  render() throws every node away, and polling renders every POLL_MS. Without
+ *  putting the focus back, a keyboard user is sent to the top of the page every
+ *  three seconds. Controls opt in with a `data-key` that is stable across
+ *  renders. */
+function rememberFocus() {
+  const el = document.activeElement;
+  const key = el?.getAttribute?.("data-key");
+  return key ? { key, start: el.selectionStart, end: el.selectionEnd } : null;
+}
+
+function restoreFocus(saved) {
+  if (!saved) return;
+  const el = [...app.querySelectorAll("[data-key]")]
+    .find((node) => node.getAttribute("data-key") === saved.key);
+  if (!el) return;
+  el.focus({ preventScroll: true });
+  // Null for anything but a text field, where setSelectionRange would throw.
+  if (saved.start != null && el.setSelectionRange) el.setSelectionRange(saved.start, saved.end);
+}
+
+function closeSheet() {
+  state.showSettings = false;
+  state.showAbout = false;
+  render();
+  // Back to the button that opened it, not to the top of the page.
+  restoreFocus({ key: "settings" });
+}
+
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && sheetOpen()) closeSheet();
+});
+
 function render() {
+  const focused = rememberFocus();
   app.innerHTML = "";
   app.className = "app";
   if (state.needsToken) return renderTokenEntry();
@@ -638,6 +674,10 @@ function render() {
   renderMain();
   if (state.showSettings) renderSettingsSheet();
   if (state.showAbout) renderAboutSheet();
+  restoreFocus(focused);
+  // Keep the keyboard inside an open sheet instead of on the page behind it.
+  const sheet = sheetOpen() ? app.querySelector(".sheet") : null;
+  if (sheet && !sheet.contains(document.activeElement)) sheet.focus();
 }
 
 function renderLoading() {
@@ -651,6 +691,7 @@ function renderTokenEntry() {
       h("p", {}, t("tokenEntry.hint")),
       h("input", {
         id: "tokenInput", class: "field", type: "text",
+        "aria-label": t("settings.token"),
         placeholder: "ar_live_…", autocomplete: "off",
       }),
       h("br"),
@@ -687,6 +728,7 @@ function renderMain() {
       lanBadge,
       h("button", {
         class: "icon-btn", title: t("header.settingsTitle"),
+        "aria-label": t("header.settingsTitle"), "data-key": "settings",
         onclick: () => { state.showSettings = true; render(); },
       }, "⚙"),
     ),
@@ -713,7 +755,7 @@ function renderMain() {
 
   if (hiddenCount > 0) {
     app.append(h("button", {
-      class: "show-all",
+      class: "show-all", "data-key": "inactive",
       onclick: () => { state.showInactive = !state.showInactive; render(); },
     }, state.showInactive
       ? t("devices.hideInactive")
@@ -731,6 +773,7 @@ function renderVolumePanel() {
   const percent = volumePercent(v.level);
   const slider = h("input", {
     id: "volumeSlider",
+    "data-key": "volume",
     class: "volume-slider",
     type: "range",
     min: "0",
@@ -743,6 +786,7 @@ function renderVolumePanel() {
   });
   const muteButton = h("button", {
     id: "volumeMuteButton",
+    "data-key": "mute",
     class: "btn volume-mute",
     type: "button",
     "aria-label": volumeButtonLabel(v.muted),
@@ -751,6 +795,7 @@ function renderVolumePanel() {
   }, volumeButtonText(v.muted));
   const testButton = h("button", {
     id: "volumeTestButton",
+    "data-key": "test",
     class: "btn volume-test",
     type: "button",
     "aria-label": t("volume.testLabel"),
@@ -780,16 +825,17 @@ function renderSharePanel(entries) {
     h("div", { class: "share-title" }, t("share.title")),
     h("div", { class: "share-meta" }, t("share.hint")),
   );
-  entries.forEach((e) => {
+  entries.forEach((e, i) => {
     const url = e.url;
     const iface = e.interface || "";
     const isVirtual = !!e.virtual_iface;
 
-    const urlInput = h("input", { class: "share-url", type: "text", readonly: "readonly", value: url });
+    const urlInput = h("input", { class: "share-url", type: "text", readonly: "readonly", value: url,
+      "aria-label": t("share.title") + " " + iface, "data-key": "url:" + i });
     const row = h("div", { class: "share-row" },
       urlInput,
       h("button", {
-        class: "btn small",
+        class: "btn small", "data-key": "copy:" + i,
         onclick: (evt) => {
           // Capture the button synchronously: currentTarget is nulled once
           // event dispatch ends, and the promise callback below runs long
@@ -864,6 +910,7 @@ function renderDeviceCard(d) {
     btButton = h("button", {
       class: "btn small ghost bt-action",
       type: "button",
+      "data-key": "bt:" + d.id,
       "aria-label": t(action === "connect" ? "devices.btConnectLabel" : "devices.btDisconnectLabel", { name: d.name || "(unnamed)" }),
       onclick: (e) => {
         // The card itself switches the output; this button must not.
@@ -874,24 +921,37 @@ function renderDeviceCard(d) {
     btButton.disabled = !!state.btPending;
   }
 
+  const choose = () => {
+    // One switch at a time. The server changes Console / Multimedia /
+    // Communications one role at a time, so a second request that overlaps
+    // the first can leave the three roles pointing at different devices —
+    // exactly what this app exists to prevent. The server serializes and
+    // verifies too; this just avoids provoking a guaranteed 409.
+    if (switching) return;
+    if (d.state !== "active") return;
+    if (optimisticSelected && roleNames.length === 3) return;
+    setDefault(d.id);
+  };
+  // The name is what the keyboard and screen readers get as a button. Not the
+  // whole card: a Bluetooth card holds a button of its own, and a button inside
+  // a button is announced as neither.
+  const asButton = d.state !== "active" ? {} : {
+    role: "button",
+    tabindex: "0",
+    "aria-pressed": String(optimisticSelected),
+    "data-key": "device:" + d.id,
+    onkeydown: (e) => {
+      if (e.key !== "Enter" && e.key !== " ") return;
+      e.preventDefault();
+      choose();
+    },
+  };
+
   return h(
     "div",
-    {
-      class: cls,
-      onclick: () => {
-        // One switch at a time. The server changes Console / Multimedia /
-        // Communications one role at a time, so a second request that overlaps
-        // the first can leave the three roles pointing at different devices —
-        // exactly what this app exists to prevent. The server serializes and
-        // verifies too; this just avoids provoking a guaranteed 409.
-        if (switching) return;
-        if (d.state !== "active") return;
-        if (optimisticSelected && roleNames.length === 3) return;
-        setDefault(d.id);
-      },
-    },
+    { class: cls, onclick: choose },
     h("div", { class: "dot" + (optimisticSelected ? " on" : "") }),
-    h("div", { class: "info" },
+    h("div", { class: "info", ...asButton },
       h("div", { class: "name" }, d.name || "(unnamed)"),
       h("div", { class: "sub" }, sub),
     ),
@@ -909,7 +969,7 @@ function renderSettingsSheet() {
     : state.token;
 
   const langSelect = h("select", {
-    class: "field small",
+    class: "field small", "aria-label": t("settings.language"), "data-key": "lang",
     onchange: (e) => { changeLang(e.target.value); },
   },
     ...state.langs.map((l) =>
@@ -919,11 +979,9 @@ function renderSettingsSheet() {
   );
 
   const sheet = h("div", { class: "sheet-bg", onclick: (e) => {
-    if (e.target.classList.contains("sheet-bg")) {
-      state.showSettings = false; render();
-    }
+    if (e.target.classList.contains("sheet-bg")) closeSheet();
   }},
-    h("div", { class: "sheet" },
+    h("div", { class: "sheet", role: "dialog", "aria-modal": "true", tabindex: "-1", "aria-label": t("settings.title") },
       h("h2", {}, t("settings.title")),
       h("div", { class: "row" },
         h("div", { class: "label" }, t("settings.server")),
@@ -981,7 +1039,7 @@ function renderSettingsSheet() {
       // Content-Security-Policy without 'unsafe-inline'.
       h("div", { class: "sheet-actions" },
         h("button", { class: "btn ghost small spaced",
-          onclick: () => { state.showSettings = false; render(); },
+          onclick: closeSheet,
         }, t("settings.close")),
         h("button", { class: "btn small",
           onclick: () => {
@@ -1015,19 +1073,19 @@ function renderAboutSheet() {
   const bg = h("div", {
     class: "sheet-bg",
     onclick: (e) => {
-      if (e.target.classList.contains("sheet-bg")) {
-        state.showAbout = false; render();
-      }
+      if (e.target.classList.contains("sheet-bg")) closeSheet();
     },
   });
 
-  const sheet = h("div", { class: "sheet about" });
+  const sheet = h("div", {
+    class: "sheet about", role: "dialog", "aria-modal": "true", tabindex: "-1", "aria-label": t("about.title"),
+  });
 
   sheet.append(
     h("div", { class: "about-head" },
       h("h2", {}, t("about.title")),
-      h("button", { class: "icon-btn", title: t("settings.close"),
-        onclick: () => { state.showAbout = false; render(); },
+      h("button", { class: "icon-btn", title: t("settings.close"), "aria-label": t("settings.close"),
+        onclick: closeSheet,
       }, "×"),
     ),
   );
@@ -1132,9 +1190,10 @@ function renderAboutLinks(a) {
 
 let toastTimer = null;
 function toast(msg, kind = "") {
-  toastEl.textContent = msg;
-  toastEl.className = "toast" + (kind ? " " + kind : "");
+  // Shown first: a live region that is still hidden is not read out.
   toastEl.hidden = false;
+  toastEl.className = "toast" + (kind ? " " + kind : "");
+  toastEl.textContent = msg;
   if (toastTimer) clearTimeout(toastTimer);
   toastTimer = setTimeout(() => { toastEl.hidden = true; }, 2400);
 }

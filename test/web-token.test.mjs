@@ -342,3 +342,44 @@ test("an answer that was on its way does not undo 'Re-enter token'", async () =>
   assert.equal(page.run("state.needsToken"), true);
   assert.ok(page.find((n) => n.attrs.id === "tokenInput"), "the token form is still up");
 });
+
+// ---------- Keyboard and screen readers ----------
+
+test("a device can be chosen with the keyboard", async () => {
+  const page = await open({ storage: TOKEN });
+  const target = cardOf(page, "Headset").querySelectorAll("[data-key]")[0];
+  assert.equal(target?.attrs.role, "button");
+  assert.equal(target.attrs.tabindex, "0");
+  assert.equal(target.attrs["aria-pressed"], "false");
+  target.fire("keydown", { key: "a" });
+  await settle();
+  assert.equal(page.server.posts, undefined, "other keys do nothing");
+  target.fire("keydown", { key: "Enter" });
+  await settle();
+  assert.deepEqual(page.server.posts, ["/api/devices/hs/default"]);
+});
+
+test("the refresh does not take the keyboard focus away", async () => {
+  const page = await open({ storage: TOKEN });
+  for (const key of ["device:hs", "volume", "mute", "settings"]) {
+    page.find((n) => n.attrs["data-key"] === key).focus();
+    await page.poll();
+    assert.equal(page.active().attrs["data-key"], key);
+  }
+});
+
+test("Escape closes the settings and returns to the button that opened them", async () => {
+  const page = await open({ storage: TOKEN });
+  page.find((n) => n.attrs["data-key"] === "settings").fire("click");
+  assert.equal(page.active().attrs.role, "dialog");
+  page.key({ key: "Escape" });
+  assert.equal(page.run("state.showSettings"), false);
+  assert.equal(page.active().attrs["data-key"], "settings");
+});
+
+test("controls without visible words have a name", async () => {
+  const page = await open({ storage: TOKEN });
+  assert.equal(page.find((n) => n.attrs["data-key"] === "settings").attrs["aria-label"], "Settings");
+  page.run("clearToken()");
+  assert.equal(page.find((n) => n.attrs.id === "tokenInput").attrs["aria-label"], "Token");
+});
