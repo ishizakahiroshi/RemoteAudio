@@ -11,6 +11,10 @@ const POLL_MS = 3000;
 const BT_WAIT_MS = 45000;
 const BT_RETRY_MS = 3000;
 const VOLUME_DEBOUNCE_MS = 200;
+// Longer than the server's own limit for an audio call (5 s), so a slow answer
+// is still heard. Without a limit, a request to a PC that went to sleep hangs
+// for as long as the network stack likes and nothing is ever reported.
+const REQUEST_TIMEOUT_MS = 10000;
 const TOKEN_KEY = "audioremote.token";
 const LANG_KEY = "audioremote.lang";
 
@@ -38,6 +42,8 @@ let state = {
   btPending: null,      // { id, action: "connect" | "disconnect", until } while a request is in flight
   pollTimer: null,
   needsToken: false,
+  tokenRejected: false, // the server refused a token, as opposed to none being sent
+  problem: null,        // why refreshing fails: { offline, msg }, or null while it works
   about_build: null,    // build_id the `about` payload was fetched for
   lang: null,           // active language code, e.g. "ja"
   strings: {},          // key -> translated string
@@ -191,7 +197,14 @@ async function api(path, opts = {}) {
   const headers = new Headers(opts.headers || {});
   const sent = state.token;
   if (sent) headers.set("authorization", "Bearer " + sent);
-  const res = await fetch(path, { ...opts, headers });
+  const signal = globalThis.AbortSignal?.timeout?.(REQUEST_TIMEOUT_MS);
+  let res;
+  try {
+    res = await fetch(path, { signal, ...opts, headers });
+  } catch (_) {
+    // The browser's own words ("Failed to fetch") say nothing to a guest.
+    throw Object.assign(new Error(t("problem.noAnswer")), { offline: true });
+  }
   if (res.status === 401) {
     // The link's token was refused: fall back to the one that was stored.
     if (unconfirmedToken && sent === unconfirmedToken.token) {
@@ -204,6 +217,7 @@ async function api(path, opts = {}) {
     // the old one, so try again once with the current one instead.
     if (state.token && state.token !== sent) return api(path, opts);
     if (sent) {
+      state.tokenRejected = true;
       state.token = "";
       // Only forget what was stored if it is the token that just failed.
       if (localStorage.getItem(TOKEN_KEY) === sent) localStorage.removeItem(TOKEN_KEY);
@@ -234,8 +248,7 @@ async function api(path, opts = {}) {
     localStorage.setItem(TOKEN_KEY, sent);
   }
   if (!res.ok) {
-    const text = await res.text().catch(() => "");
-    throw new Error(res.status + " " + res.statusText + " " + text);
+    throw new Error(errorText(res, await res.text().catch(() => "")));
   }
   if (res.status === 204) return null;
   return res.json();
@@ -244,6 +257,21 @@ async function api(path, opts = {}) {
 // Bumped whenever the guest replaces or clears the token, so a poll that was
 // already on its way can tell that its answer belongs to the previous one.
 let tokenEpoch = 0;
+
+/** What to tell the guest about a refused request. The API answers errors as
+ *  JSON; the guards in front of it answer a plain sentence. */
+function errorText(res, text) {
+  let said = text;
+  try {
+    const body = JSON.parse(text);
+    said = [body.context, body.message].filter(Boolean).join(": ");
+  } catch (_) {
+    // Not JSON: use it as it is.
+  }
+  return (said.trim() || res.statusText) + " (" + res.status + ")";
+}
+
+let failedPolls = 0;
 
 async function pollOnce() {
   const epoch = tokenEpoch;
@@ -274,6 +302,8 @@ async function pollOnce() {
       console.warn("volume poll failed:", volumeResult.reason);
     }
     state.needsToken = false;
+    failedPolls = 0;
+    state.problem = null;
     if (!state.langsListed) void loadLangList();
     if (state.pendingId) {
       const d = state.devices.find((x) => x.id === state.pendingId);
@@ -297,8 +327,14 @@ async function pollOnce() {
       render();
     }
   } catch (e) {
-    if (e.message === "unauthorized") return;
+    if (e.message === "unauthorized" || epoch !== tokenEpoch) return;
     console.warn("poll failed:", e);
+    // A single miss is a hiccup (or the server restarting). From the second on,
+    // say so: what is on the page is no longer what the host is doing.
+    failedPolls += 1;
+    if (failedPolls < 2) return;
+    state.problem = { offline: !!e.offline, msg: e.message };
+    if (!state.needsToken && !volumeInteractionInFlight() && !sheetOpen()) render();
   }
 }
 
@@ -431,7 +467,13 @@ async function restartServer() {
 function saveToken(tok) {
   tokenEpoch += 1;
   unconfirmedToken = null;
-  state.token = tok.trim();
+  state.tokenRejected = false;
+  failedPolls = 0;
+  state.problem = null;
+  // The share URL is what people have at hand, so take the token out of it.
+  const fragment = /#(.*)$/.exec(tok.trim())?.[1];
+  const fromUrl = fragment ? new URLSearchParams(fragment).get("t") : null;
+  state.token = (fromUrl || tok).trim();
   localStorage.setItem(TOKEN_KEY, state.token);
   state.needsToken = false;
   render();
@@ -441,6 +483,7 @@ function saveToken(tok) {
 function clearToken() {
   tokenEpoch += 1;
   unconfirmedToken = null;
+  state.tokenRejected = false;
   state.token = "";
   localStorage.removeItem(TOKEN_KEY);
   state.status = null;
@@ -594,8 +637,10 @@ async function sendVolume(request) {
     if (request.revision === volumeControl.revision) {
       volumeControl.active = false;
       volumeControl.dirty.clear();
-      toast(t("toast.volumeFailed", { msg: e.message }), "err");
-      await refreshVolumeAfterFailure(request.revision);
+      if (e.message !== "unauthorized") {
+        toast(t("toast.volumeFailed", { msg: e.message }), "err");
+        await refreshVolumeAfterFailure(request.revision);
+      }
     }
   } finally {
     volumeControl.sending = false;
@@ -681,7 +726,13 @@ function render() {
 }
 
 function renderLoading() {
-  app.append(h("div", { class: "loading" }, t("connecting")));
+  app.append(h("div", { class: "loading" }, t("connecting")), renderProblem());
+}
+
+function renderProblem() {
+  if (!state.problem) return document.createDocumentFragment();
+  return h("div", { class: "notice" },
+    state.problem.offline ? t("problem.offline") : t("problem.error", { msg: state.problem.msg }));
 }
 
 function renderTokenEntry() {
@@ -689,6 +740,7 @@ function renderTokenEntry() {
     h("div", { class: "center" },
       h("h1", {}, t("brand.name")),
       h("p", {}, t("tokenEntry.hint")),
+      state.tokenRejected ? h("div", { class: "notice", role: "alert" }, t("tokenEntry.rejected")) : null,
       h("input", {
         id: "tokenInput", class: "field", type: "text",
         "aria-label": t("settings.token"),
@@ -751,7 +803,7 @@ function renderMain() {
   const visible = state.showInactive ? state.devices : activeDevices;
   const cards = visible.map((d) => renderDeviceCard(d));
 
-  app.append(header, meta, share, volume, h("div", {}, ...cards));
+  app.append(header, renderProblem(), meta, share, volume, h("div", {}, ...cards));
 
   if (hiddenCount > 0) {
     app.append(h("button", {

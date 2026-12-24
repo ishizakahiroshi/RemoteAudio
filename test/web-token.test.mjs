@@ -213,8 +213,8 @@ async function open({ language = "en", storage = {}, hash = "", server = {} } = 
     json: async () => JSON.parse(text), text: async () => text,
   });
   const route = (path, opts) => {
-    if (server.down) throw new TypeError("Failed to fetch");
     const lang = /^\/lang\/(.+)\.json$/.exec(path);
+    if (server.down && !lang) throw new TypeError("Failed to fetch");
     // An unknown static path answers 200 with the HTML shell, like the server.
     if (lang) return ["en", "ja"].includes(lang[1]) ? answer(200, pack(lang[1])) : answer(200, null, "<!doctype html>");
     const token = (opts?.headers?.get("authorization") ?? "").replace(/^Bearer /, "");
@@ -382,4 +382,58 @@ test("controls without visible words have a name", async () => {
   assert.equal(page.find((n) => n.attrs["data-key"] === "settings").attrs["aria-label"], "Settings");
   page.run("clearToken()");
   assert.equal(page.find((n) => n.attrs.id === "tokenInput").attrs["aria-label"], "Token");
+});
+
+// ---------- When something is wrong ----------
+
+test("a refused token is explained instead of showing the empty form again", async () => {
+  const page = await open();
+  const refused = pack("en")["tokenEntry.rejected"];
+  assert.ok(!page.app.textContent.includes(refused), "nothing was refused yet");
+  page.run('saveToken("tok_typo")');
+  await settle();
+  assert.ok(page.app.textContent.includes(refused));
+  page.run('saveToken("tok_good")');
+  await settle();
+  assert.equal(page.run("state.needsToken"), false);
+});
+
+test("pasting the whole share URL into the token box works", async () => {
+  const page = await open();
+  page.run('saveToken(" http://192.0.2.10:17650/#t=tok_good ")');
+  await settle();
+  assert.equal(page.stored.get("audioremote.token"), "tok_good");
+  assert.equal(page.run("state.needsToken"), false);
+});
+
+test("a host that stops answering is reported, and cleared when it is back", async () => {
+  const page = await open({ storage: TOKEN });
+  const offline = pack("en")["problem.offline"];
+  page.server.down = true;
+  await page.poll();
+  assert.ok(!page.app.textContent.includes(offline), "one missed refresh is not worth a word");
+  await page.poll();
+  assert.ok(page.app.textContent.includes(offline));
+  page.server.down = false;
+  await page.poll();
+  assert.ok(!page.app.textContent.includes(offline));
+});
+
+test("a host that never answers does not leave 'Connecting…' alone on the page", async () => {
+  const page = await open({ storage: TOKEN, server: { down: true } });
+  await page.poll();
+  assert.ok(page.app.textContent.includes(pack("en")["problem.offline"]));
+});
+
+test("errors from the host are shown as words, not as raw JSON", async () => {
+  const page = await open({ storage: TOKEN });
+  page.server.failing = { error: "audio", context: "playback device is not active", message: "Invalid", hresult: "0x80070057" };
+  cardOf(page, "Headset").fire("click");
+  await settle();
+  assert.match(page.toast.textContent, /playback device is not active/);
+  assert.doesNotMatch(page.toast.textContent, /[{}"]/);
+});
+
+test("the language packs hold the same strings", () => {
+  assert.deepEqual(Object.keys(pack("ja")).sort(), Object.keys(pack("en")).sort());
 });
