@@ -275,7 +275,9 @@ let failedPolls = 0;
 
 async function pollOnce() {
   const epoch = tokenEpoch;
-  const switchDone = state.pendingDone;
+  // Which switch was already confirmed when this poll set out. A later one may
+  // be under way by the time the answers are here.
+  const switchDone = state.pendingDone ? switchSeq : null;
   try {
     const results = await Promise.allSettled([
       api("/api/status"),
@@ -313,7 +315,7 @@ async function pollOnce() {
       // does a switch that landed and was changed again (by Windows or another
       // guest) before this poll: once the server has confirmed it, there is
       // nothing left to wait for, whatever the default is by now.
-      if (switchDone || !d || d.state !== "active" || d.is_default_multimedia) {
+      if (switchDone === switchSeq || !d || d.state !== "active" || d.is_default_multimedia) {
         state.pendingId = null;
         state.pendingDone = false;
       }
@@ -349,7 +351,12 @@ function stopPolling() {
 
 // ---------- Actions ----------
 
+// Each switch gets its own number, so a late answer to an earlier one (or a poll
+// from its time) can tell that it says nothing about the switch now under way.
+let switchSeq = 0;
+
 async function setDefault(deviceId) {
+  const seq = ++switchSeq;
   state.pendingId = deviceId;
   state.pendingDone = false;
   render();
@@ -357,13 +364,15 @@ async function setDefault(deviceId) {
     await api("/api/devices/" + encodeURIComponent(deviceId) + "/default", {
       method: "POST",
     });
-    state.pendingDone = true;
-    setTimeout(pollOnce, 400);
+    if (seq === switchSeq) state.pendingDone = true;
+    // Not while the token form is up: on the host itself a poll succeeds without
+    // a token and would replace the form with a list that no longer refreshes.
+    setTimeout(() => { if (!state.needsToken) pollOnce(); }, 400);
   } catch (e) {
-    state.pendingId = null;
-    // A 401 has already switched to the token form; a toast and a render here
-    // would wipe what the guest is typing.
-    if (e.message === "unauthorized") return;
+    if (seq === switchSeq) state.pendingId = null;
+    // The token form is up (a 401 or "Re-enter token"); a toast and a render
+    // here would wipe what the guest is typing.
+    if (e.message === "unauthorized" || state.needsToken) return;
     toast(t("toast.switchFailed", { msg: e.message }), "err");
     render();
     pollOnce();
@@ -610,8 +619,9 @@ async function refreshVolumeAfterFailure(revision) {
     volumeControl.dirty.clear();
     updateVolumeDom(volume);
     // render() rebuilds open sheets (scroll position and all); the DOM patch
-    // above is everything that is needed while one is up.
-    if (!sheetOpen()) render();
+    // above is everything that is needed while one is up. The token form would
+    // lose what the guest is typing.
+    if (!sheetOpen() && !state.needsToken) render();
   } catch (e) {
     if (e.message !== "unauthorized") console.warn("volume refresh failed:", e);
   }

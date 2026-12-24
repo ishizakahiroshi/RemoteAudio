@@ -207,6 +207,7 @@ async function open({ language = "en", storage = {}, hash = "", server = {} } = 
   const timers = [];
   const docListeners = {};
   const held = [];
+  const heldPosts = [];
 
   const answer = (status, value, text = JSON.stringify(value)) => ({
     status, ok: status < 300, statusText: `status ${status}`,
@@ -218,7 +219,7 @@ async function open({ language = "en", storage = {}, hash = "", server = {} } = 
     // An unknown static path answers 200 with the HTML shell, like the server.
     if (lang) return ["en", "ja"].includes(lang[1]) ? answer(200, pack(lang[1])) : answer(200, null, "<!doctype html>");
     const token = (opts?.headers?.get("authorization") ?? "").replace(/^Bearer /, "");
-    if (!server.tokens.includes(token)) return answer(401, null, "unauthorized");
+    if (!server.loopback && !server.tokens.includes(token)) return answer(401, null, "unauthorized");
     if (server.failing) return answer(500, server.failing);
     if (path === "/api/languages") return answer(200, [{ code: "en", name: "English" }, { code: "ja", name: "日本語" }]);
     if (path === "/api/status") return answer(200, { bind: "0.0.0.0", port: 17650, device_sort: "state", share_urls: [] });
@@ -252,6 +253,7 @@ async function open({ language = "en", storage = {}, hash = "", server = {} } = 
     },
     fetch: async (path, opts) => {
       if (server.hold) await new Promise((release) => held.push(release));
+      if (server.holdPosts && opts?.method === "POST") await new Promise((release) => heldPosts.push(release));
       return route(path, opts);
     },
   };
@@ -263,6 +265,13 @@ async function open({ language = "en", storage = {}, hash = "", server = {} } = 
     run: (code) => vm.runInContext(code, context),
     poll: async () => { const done = vm.runInContext("pollOnce()", context); await settle(); return done; },
     release: async () => { server.hold = false; held.splice(0).forEach((r) => r()); await settle(); },
+    releasePosts: async () => { server.holdPosts = false; heldPosts.splice(0).forEach((r) => r()); await settle(); },
+    /** Run the timers set so far for `ms`, once each. */
+    elapse: async (ms) => {
+      const due = timers.filter((timer) => timer.ms === ms);
+      for (const timer of due) timers.splice(timers.indexOf(timer), 1);
+      for (const timer of due) { timer.fn(); await settle(); }
+    },
     key: (init) => docListeners.keydown?.({ preventDefault() {}, ...init }),
     active: () => context.document.activeElement,
     find: (test) => [...app.all()].find(test),
@@ -341,6 +350,125 @@ test("an answer that was on its way does not undo 'Re-enter token'", async () =>
   await polling;
   assert.equal(page.run("state.needsToken"), true);
   assert.ok(page.find((n) => n.attrs.id === "tokenInput"), "the token form is still up");
+});
+
+const tokenInput = (page) => page.find((n) => n.attrs.id === "tokenInput");
+
+for (const next of ["Speakers", "Headset"]) {
+  test(`a refresh from before the last switch does not end a new one to ${next}`, async () => {
+    const page = await open({ storage: TOKEN });
+    cardOf(page, "Headset").fire("click");
+    await settle();
+    page.server.hold = true;
+    const late = page.poll();
+    await settle();
+    page.server.hold = false;
+    // Another refresh overtakes it and unlocks the list. Windows has moved the
+    // default to neither device by then, so either can be picked again.
+    page.server.devices = withDefault("other");
+    await page.poll();
+    assert.equal(page.run("state.pendingId"), null);
+
+    page.server.holdPosts = true;
+    cardOf(page, next).fire("click");
+    await settle();
+    const pending = page.run("state.pendingId");
+    assert.ok(pending);
+    await page.release();
+    await late;
+    assert.equal(page.run("state.pendingId"), pending, "the new switch is still under way");
+    await page.releasePosts();
+    await page.poll();
+    assert.equal(page.run("state.pendingId"), null);
+  });
+}
+
+for (const failing of [null, { context: "playback device is not active" }]) {
+  test(`the late answer to a switch does not end a newer one (${failing ? "refused" : "done"})`, async () => {
+    const page = await open({ storage: TOKEN });
+    page.server.holdPosts = true;
+    cardOf(page, "Headset").fire("click");
+    await settle();
+    // Windows reports the new default before the switch itself is answered.
+    page.server.devices = withDefault("hs");
+    await page.poll();
+    assert.equal(page.run("state.pendingId"), null);
+
+    page.server.holdPosts = false;
+    page.server.hold = true;
+    cardOf(page, "Speakers").fire("click");
+    await settle();
+    page.server.failing = failing;
+    await page.releasePosts();
+    assert.equal(page.run("state.pendingId"), "spk");
+    assert.equal(page.run("state.pendingDone"), false);
+  });
+}
+
+test("a switch answered after 'Re-enter token' does not bring the list back", async () => {
+  // On the host itself requests pass without a token, so a refresh would work.
+  const page = await open({ storage: TOKEN, server: { loopback: true } });
+  page.server.holdPosts = true;
+  cardOf(page, "Headset").fire("click");
+  await settle();
+  page.run("clearToken()");
+  await page.releasePosts();
+  await page.elapse(400);
+  assert.equal(page.run("state.needsToken"), true);
+  assert.ok(tokenInput(page));
+});
+
+test("'Re-enter token' right after a switch does not bring the list back", async () => {
+  const page = await open({ storage: TOKEN, server: { loopback: true } });
+  cardOf(page, "Headset").fire("click");
+  await settle();
+  page.run("clearToken()");
+  await page.elapse(400);
+  assert.equal(page.run("state.needsToken"), true);
+});
+
+test("a switch that fails after 'Re-enter token' keeps what is typed", async () => {
+  const page = await open({ storage: TOKEN, server: { loopback: true } });
+  page.server.holdPosts = true;
+  cardOf(page, "Headset").fire("click");
+  await settle();
+  page.run("clearToken()");
+  const form = tokenInput(page);
+  page.server.failing = { context: "playback device is not active" };
+  await page.releasePosts();
+  assert.equal(tokenInput(page), form, "the form was not rebuilt");
+});
+
+test("a volume change that fails after 'Re-enter token' keeps what is typed", async () => {
+  const page = await open({ storage: TOKEN, server: { loopback: true } });
+  page.server.holdPosts = true;
+  page.run("updateVolumeDraft({ level: 0.2 })");
+  await page.elapse(200);
+  page.run("clearToken()");
+  const form = tokenInput(page);
+  page.server.failing = { context: "volume" };
+  page.server.hold = true;
+  await page.releasePosts();
+  // The change was refused; reading the volume back works.
+  page.server.failing = null;
+  await page.release();
+  assert.equal(tokenInput(page), form, "the form was not rebuilt");
+});
+
+test("a switch that fails after a new token was saved unlocks the list", async () => {
+  const page = await open({ storage: TOKEN });
+  page.server.holdPosts = true;
+  cardOf(page, "Headset").fire("click");
+  await settle();
+  page.server.tokens = ["tok_new"];
+  await page.poll();
+  assert.ok(tokenInput(page), "the old token was refused");
+  page.run('saveToken("tok_new")');
+  await settle();
+  assert.equal(page.run("state.pendingId"), "hs");
+  page.server.failing = { context: "playback device is not active" };
+  await page.releasePosts();
+  assert.equal(page.run("state.pendingId"), null);
 });
 
 // ---------- Keyboard and screen readers ----------
