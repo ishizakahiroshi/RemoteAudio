@@ -51,8 +51,8 @@ pub struct AuthState {
 
 struct Snapshot {
     auth: AuthConfig,
-    /// Fingerprint the snapshot was parsed from. `None` when the file could not
-    /// be read at all.
+    /// Fingerprint the snapshot was parsed from. `None` until the first reload,
+    /// and when the file could not be read at all.
     seen: Option<Fingerprint>,
     checked_at: Instant,
     /// Set while reloads are failing, so a broken file warns once per breakage
@@ -68,13 +68,16 @@ impl AuthState {
     }
 
     fn with_recheck(path: PathBuf, auth: AuthConfig, recheck_after: Duration) -> Self {
-        let seen = fingerprint(&path);
         Self {
             path,
             recheck_after,
             inner: RwLock::new(Snapshot {
                 auth,
-                seen,
+                // Not the file's current fingerprint: `auth` was read some time
+                // ago (the banner and the browser launch come in between), and
+                // recording today's fingerprint for it would hide a revoke that
+                // landed meanwhile until the next edit. The first check reloads.
+                seen: None,
                 checked_at: Instant::now(),
                 warned: false,
             }),
@@ -256,6 +259,30 @@ mod tests {
         );
         assert!(auth.require_token(), "LAN clients still need a token");
         assert_eq!(auth.share_token(), None);
+    }
+
+    #[test]
+    fn a_revoke_during_startup_is_noticed() {
+        // The server reads config.toml, prints its banner and opens the browser,
+        // and only then builds this state. A `token revoke` that lands in
+        // between is already on disk by then, so nothing changes afterwards to
+        // give it away.
+        let scratch = Scratch::new("revoke-startup");
+        let path = scratch.config();
+        let (mut cfg, _) = load_or_init(&path).expect("first load");
+        let original = cfg.share_token().expect("token").to_string();
+        let loaded_at_startup = cfg.auth.clone();
+
+        revoke_token_value(&mut cfg, &original);
+        let next = add_named_token(&mut cfg, "next").expect("add next token");
+        save(&path, &cfg).expect("save");
+
+        let auth = state(&path, loaded_at_startup);
+        assert!(
+            !auth.matches(&original),
+            "a token revoked while the server was starting must be refused"
+        );
+        assert!(auth.matches(&next));
     }
 
     #[test]
