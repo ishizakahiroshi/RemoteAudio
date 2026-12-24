@@ -642,8 +642,14 @@ fn mime_from_path(path: &str) -> &'static str {
 
 /// Response hardening for the whole surface.
 async fn security_headers(request: Request, next: Next) -> Response {
+    let is_api = request.uri().path().starts_with("/api/");
     let mut response = next.run(request).await;
     let headers = response.headers_mut();
+    // The host's own /api/status answer carries share URLs with a live token in
+    // them. Without this a browser may write it to its disk cache.
+    if is_api {
+        headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    }
     // Clickjacking: the loopback UI needs no token, so a hostile page able to
     // frame it could steer real clicks into device switches. `frame-ancestors`
     // is the modern rule; `X-Frame-Options` is the one older embedders honour.
@@ -1594,6 +1600,27 @@ mod tests {
             rebound.to_ascii_lowercase().contains("x-frame-options"),
             "error responses need the headers too: {rebound}"
         );
+    }
+
+    #[tokio::test]
+    async fn api_answers_are_never_stored_by_the_browser() {
+        // /api/status hands the host its share URLs, token included.
+        let addr = spawn_test_server().await;
+        let host = format!("127.0.0.1:{}", addr.port());
+        for path in ["/api/about", "/api/nope"] {
+            let host = host.clone();
+            let response = tokio::task::spawn_blocking(move || {
+                request(addr, &format!("GET {path} HTTP/1.1"), Some(&host))
+            })
+            .await
+            .expect("join");
+            assert!(
+                response
+                    .to_ascii_lowercase()
+                    .contains("cache-control: no-store"),
+                "{path}: {response}"
+            );
+        }
     }
 
     #[tokio::test]
