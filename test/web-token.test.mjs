@@ -128,3 +128,177 @@ test("a late 401 for an old token does not erase the one saved since", async () 
   assert.equal(page.token(), "tok_typed");
   assert.equal(page.storage.getItem(TOKEN_KEY), "tok_typed");
 });
+
+// ---------- The page as a guest uses it ----------
+//
+// app.js rendering into a small stand-in for the DOM, against a fake server.
+// Timers are driven by hand, so nothing here waits for a poll interval.
+
+const web = join(here, "..", "web");
+const pack = (code) => JSON.parse(readFileSync(join(web, "lang", `${code}.json`), "utf8"));
+
+class FakeNode {
+  constructor(tag, text) {
+    this.tag = tag;
+    this.text = text;
+    this.children = [];
+    this.attrs = {};
+    this.listeners = {};
+    this.parent = null;
+    this.className = "";
+    this.disabled = false;
+  }
+  append(...nodes) {
+    for (const node of nodes) {
+      const child = node instanceof FakeNode ? node : new FakeNode("#text", String(node));
+      if (child.tag === "#fragment") { this.append(...child.children); continue; }
+      child.parent = this;
+      this.children.push(child);
+    }
+  }
+  setAttribute(k, v) { this.attrs[k] = String(v); if (k === "value") this.value = String(v); }
+  getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; }
+  addEventListener(type, fn) { (this.listeners[type] ??= []).push(fn); }
+  set innerHTML(_) { for (const c of this.children) c.parent = null; this.children = []; }
+  get textContent() { return this.tag === "#text" ? this.text : this.children.map((c) => c.textContent).join(""); }
+  set textContent(v) { this.innerHTML = ""; this.append(String(v)); }
+  get classList() { return { contains: (c) => this.className.split(" ").includes(c) }; }
+  *all() { yield this; for (const c of this.children) yield* c.all(); }
+  matches(selector) {
+    if (selector === "[data-key]") return "data-key" in this.attrs;
+    return selector.startsWith(".") && this.classList.contains(selector.slice(1));
+  }
+  querySelectorAll(selector) { return [...this.all()].filter((n) => n !== this && n.matches(selector)); }
+  querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; }
+  contains(node) { return [...this.all()].includes(node); }
+  get root() { return this.parent ? this.parent.root : this; }
+  focus() { if (!this.disabled) FakeNode.focused = this; }
+  /** Fire an event here and let it bubble, as the browser would. */
+  fire(type, init = {}) {
+    let stopped = false;
+    const event = { type, target: this, preventDefault() {}, stopPropagation() { stopped = true; }, ...init };
+    for (let node = this; node && !stopped; node = node.parent) {
+      for (const fn of node.listeners[type] ?? []) fn({ ...event, currentTarget: node });
+    }
+  }
+}
+
+const SPEAKERS = { id: "spk", name: "Speakers", state: "active", bluetooth: false };
+const HEADSET = { id: "hs", name: "Headset", state: "active", bluetooth: false };
+const withDefault = (id) => [SPEAKERS, HEADSET].map((d) => ({
+  ...d,
+  is_default_console: d.id === id,
+  is_default_multimedia: d.id === id,
+  is_default_communications: d.id === id,
+}));
+
+/** Let every settled promise run its callbacks. */
+const settle = async () => { for (let i = 0; i < 50; i++) await Promise.resolve(); await new Promise((r) => setImmediate(r)); };
+
+/** Boot the page. `server` is mutable: tests change what the host answers. */
+async function open({ language = "en", storage = {}, hash = "", server = {} } = {}) {
+  Object.assign(server, { tokens: ["tok_good"], devices: withDefault("spk"), ...server });
+  FakeNode.focused = null;
+  const app = new FakeNode("div");
+  const toast = new FakeNode("div");
+  const body = new FakeNode("body");
+  body.append(app, toast);
+  const stored = new Map(Object.entries(storage));
+  const timers = [];
+  const docListeners = {};
+  const held = [];
+
+  const answer = (status, value, text = JSON.stringify(value)) => ({
+    status, ok: status < 300, statusText: `status ${status}`,
+    json: async () => JSON.parse(text), text: async () => text,
+  });
+  const route = (path, opts) => {
+    if (server.down) throw new TypeError("Failed to fetch");
+    const lang = /^\/lang\/(.+)\.json$/.exec(path);
+    // An unknown static path answers 200 with the HTML shell, like the server.
+    if (lang) return ["en", "ja"].includes(lang[1]) ? answer(200, pack(lang[1])) : answer(200, null, "<!doctype html>");
+    const token = (opts?.headers?.get("authorization") ?? "").replace(/^Bearer /, "");
+    if (!server.tokens.includes(token)) return answer(401, null, "unauthorized");
+    if (server.failing) return answer(500, server.failing);
+    if (path === "/api/languages") return answer(200, [{ code: "en", name: "English" }, { code: "ja", name: "日本語" }]);
+    if (path === "/api/status") return answer(200, { bind: "0.0.0.0", port: 17650, device_sort: "state", share_urls: [] });
+    if (path === "/api/devices") return answer(200, { devices: server.devices });
+    if (path === "/api/volume") return answer(200, { device_id: "spk", level: 0.5, muted: false });
+    if (opts?.method === "POST") { (server.posts ??= []).push(path); return answer(204, null); }
+    return answer(404, {});
+  };
+  const context = {
+    console: { warn() {}, log() {} }, Headers, URLSearchParams, Node: FakeNode,
+    setTimeout: (fn, ms) => timers.push({ fn, ms }), clearTimeout() {},
+    setInterval: () => 1, clearInterval() {},
+    confirm: () => true,
+    navigator: { language, userAgent: "test" },
+    localStorage: {
+      getItem: (k) => stored.get(k) ?? null,
+      setItem: (k, v) => stored.set(k, String(v)),
+      removeItem: (k) => stored.delete(k),
+    },
+    location: { hash, pathname: "/", search: "", origin: "http://192.0.2.10:17650" },
+    history: { replaceState() {} },
+    document: {
+      documentElement: {},
+      createElement: (tag) => new FakeNode(tag),
+      createTextNode: (text) => new FakeNode("#text", text),
+      createDocumentFragment: () => new FakeNode("#fragment"),
+      getElementById: (id) => (id === "app" ? app : id === "toast" ? toast : [...app.all()].find((n) => n.attrs.id === id) ?? null),
+      addEventListener: (type, fn) => { docListeners[type] = fn; },
+      // A focused element that was removed from the page is focused no more.
+      get activeElement() { return FakeNode.focused && FakeNode.focused.root === body ? FakeNode.focused : body; },
+    },
+    fetch: async (path, opts) => {
+      if (server.hold) await new Promise((release) => held.push(release));
+      return route(path, opts);
+    },
+  };
+  vm.createContext(context);
+  vm.runInContext(source, context);
+  await settle();
+  return {
+    app, toast, stored, server, timers,
+    run: (code) => vm.runInContext(code, context),
+    poll: async () => { const done = vm.runInContext("pollOnce()", context); await settle(); return done; },
+    release: async () => { server.hold = false; held.splice(0).forEach((r) => r()); await settle(); },
+    key: (init) => docListeners.keydown?.({ preventDefault() {}, ...init }),
+    active: () => context.document.activeElement,
+    find: (test) => [...app.all()].find(test),
+    byText: (text) => [...app.all()].filter((n) => n.tag !== "#text" && n.textContent === text).at(-1),
+  };
+}
+
+const TOKEN = { "audioremote.token": "tok_good" };
+
+// ---------- Language ----------
+
+test("a first visit without a token is shown in the browser's language", async () => {
+  // /api/languages needs a token, so the list is refused here. That used to
+  // mean English, saved as if the guest had picked it.
+  const page = await open({ language: "ja-JP" });
+  assert.equal(page.run("state.lang"), "ja");
+  assert.match(page.app.textContent, /トークン/);
+  assert.equal(page.stored.get("audioremote.lang"), undefined, "nobody chose a language yet");
+});
+
+test("losing the token does not overwrite the language the guest picked", async () => {
+  const page = await open({ language: "en-US", storage: { "audioremote.lang": "ja", "audioremote.token": "tok_revoked" } });
+  assert.equal(page.run("state.lang"), "ja");
+  assert.equal(page.stored.get("audioremote.lang"), "ja");
+});
+
+test("a browser language with no pack falls back to English", async () => {
+  const page = await open({ language: "fr-FR" });
+  assert.equal(page.run("state.lang"), "en");
+});
+
+test("the language list is complete once the token is accepted", async () => {
+  const page = await open({ language: "ja" });
+  page.run('saveToken("tok_good")');
+  await settle();
+  assert.deepEqual([...page.run("state.langs")].map((l) => l.code), ["en", "ja"]);
+  await page.run('changeLang("en")');
+  assert.equal(page.stored.get("audioremote.lang"), "en", "an explicit choice is remembered");
+});

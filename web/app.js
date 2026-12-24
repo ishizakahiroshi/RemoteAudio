@@ -41,6 +41,7 @@ let state = {
   lang: null,           // active language code, e.g. "ja"
   strings: {},          // key -> translated string
   langs: [],            // available packs [{code, name}]
+  langsListed: false,   // whether `langs` is the server's full list yet
 };
 
 // Kept outside render state so rebuilding the page during polling never loses
@@ -114,28 +115,49 @@ function pickInitialLang(available) {
   return available[0]?.code || "en";
 }
 
+/** Load a pack and switch to it. Returns whether it worked. The choice is only
+ *  remembered by changeLang(): a pack picked on the guest's behalf must not look
+ *  like one they picked. */
 async function loadLang(code) {
   try {
     const res = await fetch("/lang/" + code + ".json");
     if (!res.ok) throw new Error("lang " + code + " HTTP " + res.status);
     state.strings = await res.json();
     state.lang = code;
-    localStorage.setItem(LANG_KEY, code);
     document.documentElement.lang = code;
+    return true;
   } catch (e) {
     console.warn("lang load failed:", e);
     state.strings = state.strings || {};
+    return false;
+  }
+}
+
+/** Ask the server which packs exist. Refused until there is a valid token, so
+ *  pollOnce() asks again once requests start succeeding. */
+async function loadLangList() {
+  try {
+    state.langs = await api("/api/languages");
+    state.langsListed = true;
+  } catch (_) {
+    // Not listed yet; see above.
   }
 }
 
 async function bootI18n() {
-  try {
-    state.langs = await api("/api/languages");
-  } catch (_) {
-    state.langs = [{ code: "en", name: "English" }];
+  await loadLangList();
+  if (state.langsListed) {
+    await loadLang(pickInitialLang(state.langs));
+    return;
   }
-  const pick = pickInitialLang(state.langs);
-  await loadLang(pick);
+  // No list, typically because the token is still to be entered. The packs
+  // themselves are plain files anyone can read, so try the wanted ones by name.
+  const browser = (navigator.language || "en").toLowerCase().split("-")[0];
+  for (const code of new Set([localStorage.getItem(LANG_KEY), browser, "en"])) {
+    if (code && await loadLang(code)) break;
+  }
+  const name = state.strings._lang?.name || state.lang;
+  state.langs = state.lang ? [{ code: state.lang, name }] : [];
 }
 
 /** Translate a key. params values are substituted into `{name}` placeholders. */
@@ -244,6 +266,7 @@ async function pollOnce() {
       console.warn("volume poll failed:", volumeResult.reason);
     }
     state.needsToken = false;
+    if (!state.langsListed) void loadLangList();
     if (state.pendingId) {
       const d = state.devices.find((x) => x.id === state.pendingId);
       // Clear when the switch landed — or when it provably cannot land
@@ -416,7 +439,7 @@ function clearToken() {
 }
 
 async function changeLang(code) {
-  await loadLang(code);
+  if (await loadLang(code)) localStorage.setItem(LANG_KEY, code);
   render();
 }
 
