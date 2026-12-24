@@ -3,13 +3,13 @@
 //! Public API kept small on purpose so the HTTP server does not need to know
 //! about COM or unsafe Windows API details.
 
-use windows::core::{PCWSTR, PWSTR};
+use windows::core::{Interface, PCWSTR, PWSTR};
 use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
 use windows::Win32::Foundation::{BOOL, E_INVALIDARG, E_UNEXPECTED};
 use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
 use windows::Win32::Media::Audio::{
-    eCommunications, eConsole, eMultimedia, eRender, ERole, IDeviceTopology, IMMDevice,
-    IMMDeviceEnumerator, MMDeviceEnumerator, DEVICE_STATE, DEVICE_STATE_ACTIVE,
+    eCommunications, eConsole, eMultimedia, eRender, EDataFlow, ERole, IDeviceTopology, IMMDevice,
+    IMMDeviceEnumerator, IMMEndpoint, MMDeviceEnumerator, DEVICE_STATE, DEVICE_STATE_ACTIVE,
     DEVICE_STATE_DISABLED, DEVICE_STATE_NOTPRESENT, DEVICE_STATE_UNPLUGGED,
 };
 use windows::Win32::Media::KernelStreaming::{
@@ -91,10 +91,21 @@ const ROLE_SPLIT_CONTEXT: &str = "default endpoint roles diverged after switch";
 /// Raised when a connect / disconnect request names an endpoint that is not a
 /// Bluetooth audio device.
 const NOT_BLUETOOTH_CONTEXT: &str = "endpoint is not a Bluetooth audio device";
+/// Raised when a switch names an endpoint that is not a playback device — a
+/// microphone, for one. Endpoint IDs of both kinds look alike.
+const NOT_PLAYBACK_CONTEXT: &str = "endpoint is not a playback device";
+/// Raised when a switch names a playback device that is unplugged or disabled.
+const NOT_ACTIVE_CONTEXT: &str = "playback device is not active";
 
 impl AudioError {
     pub fn is_invalid_input(&self) -> bool {
-        self.context == INVALID_VOLUME_LEVEL_CONTEXT || self.context == NOT_BLUETOOTH_CONTEXT
+        [
+            INVALID_VOLUME_LEVEL_CONTEXT,
+            NOT_BLUETOOTH_CONTEXT,
+            NOT_PLAYBACK_CONTEXT,
+            NOT_ACTIVE_CONTEXT,
+        ]
+        .contains(&self.context)
     }
 
     /// True for the "roles ended up split" failure. The HTTP layer reports it as
@@ -278,11 +289,45 @@ fn current_defaults(enumerator: &IMMDeviceEnumerator) -> DefaultIds {
 /// `verify_all_roles` turns that into an error instead of a silent success.
 pub fn set_default(device_id: &str) -> Result<()> {
     let _com = ComGuard::new()?;
+    ensure_switchable(device_id)?;
     policyconfig::set_default_for_all_roles(device_id).map_err(|e| AudioError {
         context: "IPolicyConfig::SetDefaultEndpoint",
         source: e,
     })?;
     verify_all_roles(device_id)
+}
+
+/// Look the endpoint up before touching anything. `SetDefaultEndpoint` takes any
+/// endpoint ID, a microphone's included, and `verify_all_roles` can only say
+/// afterwards that the playback defaults did not follow — by then the change has
+/// been made.
+fn ensure_switchable(device_id: &str) -> Result<()> {
+    let wide: Vec<u16> = device_id.encode_utf16().chain(std::iter::once(0)).collect();
+    let enumerator = create_enumerator()?;
+    let device = wrap("IMMDeviceEnumerator::GetDevice", unsafe {
+        enumerator.GetDevice(PCWSTR(wide.as_ptr()))
+    })?;
+    let endpoint: IMMEndpoint = wrap("IMMDevice::cast(IMMEndpoint)", device.cast())?;
+    let flow = wrap("IMMEndpoint::GetDataFlow", unsafe {
+        endpoint.GetDataFlow()
+    })?;
+    check_switch_target(flow, device_state(&device)?)
+}
+
+/// The rule behind [`ensure_switchable`]: only an active playback device can
+/// become the default output.
+fn check_switch_target(flow: EDataFlow, state: DEVICE_STATE) -> Result<()> {
+    let context = if flow != eRender {
+        NOT_PLAYBACK_CONTEXT
+    } else if state != DEVICE_STATE_ACTIVE {
+        NOT_ACTIVE_CONTEXT
+    } else {
+        return Ok(());
+    };
+    Err(AudioError {
+        context,
+        source: windows::core::Error::from_hresult(E_INVALIDARG),
+    })
 }
 
 /// Re-read the three role defaults and confirm they all point at `device_id`.
@@ -520,6 +565,30 @@ mod tests {
         // caller's mistake, so it answers 400 like a bad volume level.
         assert!(not_bluetooth().is_invalid_input());
         assert!(!not_bluetooth().is_role_split());
+    }
+
+    #[test]
+    fn only_an_active_playback_device_can_become_the_default() {
+        use windows::Win32::Media::Audio::eCapture;
+
+        assert!(check_switch_target(eRender, DEVICE_STATE_ACTIVE).is_ok());
+
+        // A microphone is refused whatever its state, and as the caller's
+        // mistake (400), not a host failure.
+        for state in [DEVICE_STATE_ACTIVE, DEVICE_STATE_UNPLUGGED] {
+            let refused = check_switch_target(eCapture, state).expect_err("a microphone");
+            assert_eq!(refused.context, NOT_PLAYBACK_CONTEXT);
+            assert!(refused.is_invalid_input());
+        }
+        for state in [
+            DEVICE_STATE_UNPLUGGED,
+            DEVICE_STATE_DISABLED,
+            DEVICE_STATE_NOTPRESENT,
+        ] {
+            let refused = check_switch_target(eRender, state).expect_err("not active");
+            assert_eq!(refused.context, NOT_ACTIVE_CONTEXT);
+            assert!(refused.is_invalid_input());
+        }
     }
 
     #[test]

@@ -1714,6 +1714,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn switching_to_an_unknown_endpoint_stops_at_the_lookup() {
+        // The ID exists on no machine. The answer names the lookup, which shows
+        // the request never got as far as changing a default.
+        let addr = spawn_test_server().await;
+        let response = tokio::task::spawn_blocking(move || {
+            same_origin_post(addr, "/api/devices/no-such-endpoint/default")
+        })
+        .await
+        .expect("join");
+        assert!(response.starts_with("HTTP/1.1 500"), "{response}");
+        assert!(
+            response.contains("IMMDeviceEnumerator::GetDevice"),
+            "{response}"
+        );
+    }
+
+    #[tokio::test]
     async fn restart_is_refused_when_nothing_is_supervising() {
         // `RemoteAudio serve` run by hand. Honouring the request here would end
         // with no server at all and nobody on the host to notice.
