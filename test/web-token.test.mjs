@@ -437,3 +437,12 @@ test("errors from the host are shown as words, not as raw JSON", async () => {
 test("the language packs hold the same strings", () => {
   assert.deepEqual(Object.keys(pack("ja")).sort(), Object.keys(pack("en")).sort());
 });
+
+test("the settings hide a short token and name the sort order in words", async () => {
+  // Same rule as `RemoteAudio token list`: the ends are shown only when at
+  // least 32 characters stay hidden. Someone may be sharing this screen.
+  const page = await open({ storage: { "audioremote.token": "handmadetoken" }, server: { tokens: ["handmadetoken"] } });
+  page.run("state.showSettings = true; render();");
+  assert.ok(!page.app.textContent.includes("handmade"), page.app.textContent);
+  assert.ok(page.app.textContent.includes(pack("en")["sort.state"] + "Token"));
+});

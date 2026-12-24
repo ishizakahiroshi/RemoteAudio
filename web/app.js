@@ -1016,9 +1016,11 @@ function renderDeviceCard(d) {
 
 function renderSettingsSheet() {
   const s = state.status || {};
-  const tokenPreview = state.token.length > 12
-    ? state.token.slice(0, 8) + "…" + state.token.slice(-4)
-    : state.token;
+  // The ends of a generated token (56 characters) tell two of them apart. A
+  // short hand-written one would be given away by them, so it is hidden whole.
+  const tokenPreview = state.token.length >= 48
+    ? state.token.slice(0, 12) + "…" + state.token.slice(-4)
+    : state.token && "…";
 
   const langSelect = h("select", {
     class: "field small", "aria-label": t("settings.language"), "data-key": "lang",
@@ -1045,7 +1047,7 @@ function renderSettingsSheet() {
       ),
       h("div", { class: "row" },
         h("div", { class: "label" }, t("settings.sort")),
-        h("div", { class: "val" }, s.device_sort || "?"),
+        h("div", { class: "val" }, s.device_sort ? t("sort." + s.device_sort) : "?"),
       ),
       h("div", { class: "row" },
         h("div", { class: "label" }, t("settings.token")),
