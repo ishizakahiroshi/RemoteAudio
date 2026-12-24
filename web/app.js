@@ -34,6 +34,7 @@ let state = {
   about: null,
   showInactive: false,
   pendingId: null,
+  pendingDone: false,   // the server confirmed the switch to `pendingId`
   btPending: null,      // { id, action: "connect" | "disconnect", until } while a request is in flight
   pollTimer: null,
   needsToken: false,
@@ -240,13 +241,20 @@ async function api(path, opts = {}) {
   return res.json();
 }
 
+// Bumped whenever the guest replaces or clears the token, so a poll that was
+// already on its way can tell that its answer belongs to the previous one.
+let tokenEpoch = 0;
+
 async function pollOnce() {
+  const epoch = tokenEpoch;
+  const switchDone = state.pendingDone;
   try {
     const results = await Promise.allSettled([
       api("/api/status"),
       api("/api/devices"),
       api("/api/volume"),
     ]);
+    if (epoch !== tokenEpoch) return;
     const [statusResult, devicesResult, volumeResult] = results;
     if (statusResult.status === "rejected" || devicesResult.status === "rejected") {
       const failure = statusResult.status === "rejected" ? statusResult.reason : devicesResult.reason;
@@ -271,8 +279,14 @@ async function pollOnce() {
       const d = state.devices.find((x) => x.id === state.pendingId);
       // Clear when the switch landed — or when it provably cannot land
       // anymore: the device vanished from the list or went inactive mid-switch.
-      // Without those two, one unplugged headset locks the picker forever.
-      if (!d || d.state !== "active" || d.is_default_multimedia) state.pendingId = null;
+      // Without those two, one unplugged headset locks the picker forever. So
+      // does a switch that landed and was changed again (by Windows or another
+      // guest) before this poll: once the server has confirmed it, there is
+      // nothing left to wait for, whatever the default is by now.
+      if (switchDone || !d || d.state !== "active" || d.is_default_multimedia) {
+        state.pendingId = null;
+        state.pendingDone = false;
+      }
     }
     settleBluetoothRequest();
     // Skip the full re-render while the user is interacting with something that
@@ -301,14 +315,19 @@ function stopPolling() {
 
 async function setDefault(deviceId) {
   state.pendingId = deviceId;
+  state.pendingDone = false;
   render();
   try {
     await api("/api/devices/" + encodeURIComponent(deviceId) + "/default", {
       method: "POST",
     });
+    state.pendingDone = true;
     setTimeout(pollOnce, 400);
   } catch (e) {
     state.pendingId = null;
+    // A 401 has already switched to the token form; a toast and a render here
+    // would wipe what the guest is typing.
+    if (e.message === "unauthorized") return;
     toast(t("toast.switchFailed", { msg: e.message }), "err");
     render();
     pollOnce();
@@ -410,6 +429,7 @@ async function restartServer() {
 }
 
 function saveToken(tok) {
+  tokenEpoch += 1;
   unconfirmedToken = null;
   state.token = tok.trim();
   localStorage.setItem(TOKEN_KEY, state.token);
@@ -419,6 +439,7 @@ function saveToken(tok) {
 }
 
 function clearToken() {
+  tokenEpoch += 1;
   unconfirmedToken = null;
   state.token = "";
   localStorage.removeItem(TOKEN_KEY);

@@ -302,3 +302,43 @@ test("the language list is complete once the token is accepted", async () => {
   await page.run('changeLang("en")');
   assert.equal(page.stored.get("audioremote.lang"), "en", "an explicit choice is remembered");
 });
+
+// ---------- Switching ----------
+
+const cardOf = (page, name) => page.find((n) => n.classList.contains("card") && n.textContent.includes(name));
+
+test("the device list unlocks when something else changes the output right after a switch", async () => {
+  const page = await open({ storage: TOKEN });
+  cardOf(page, "Headset").fire("click");
+  await settle();
+  assert.deepEqual(page.server.posts, ["/api/devices/hs/default"]);
+  assert.equal(page.run("state.pendingId"), "hs");
+
+  // The switch went through, and then Windows or another guest moved the
+  // default back before this page looked again.
+  await page.poll();
+  assert.equal(page.run("state.pendingId"), null);
+  cardOf(page, "Headset").fire("click");
+  await settle();
+  assert.equal(page.server.posts.length, 2, "the list must accept another tap");
+});
+
+test("a switch refused for its token leaves the token form alone", async () => {
+  const page = await open({ storage: TOKEN });
+  page.server.tokens = [];
+  cardOf(page, "Headset").fire("click");
+  await settle();
+  assert.equal(page.run("state.needsToken"), true);
+  assert.equal(page.toast.textContent, "", "no error message on top of the token form");
+});
+
+test("an answer that was on its way does not undo 'Re-enter token'", async () => {
+  const page = await open({ storage: TOKEN });
+  page.server.hold = true;
+  const polling = page.poll();
+  page.run("clearToken()");
+  await page.release();
+  await polling;
+  assert.equal(page.run("state.needsToken"), true);
+  assert.ok(page.find((n) => n.attrs.id === "tokenInput"), "the token form is still up");
+});
