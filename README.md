@@ -92,10 +92,16 @@ another Windows machine all work the same way.
 **On the host, once:**
 
 1. Install it (see above).
-2. Run `RemoteAudio.exe`. It stays in the notification area and shows a welcome window.
+2. Run `RemoteAudio.exe`, or `audioremote` if you installed it with npm. It stays in the
+   notification area and shows a welcome window.
 3. Press **Finish setting up** once. It registers autostart, asks once for the LAN firewall
    permission, and copies a share URL containing a connection token. The same actions are
    available from the tray later; `RemoteAudio share` prints all share URLs explicitly.
+
+Installed with npm, every `RemoteAudio …` command in this document is also available as
+`audioremote …` (for example `audioremote share`). Started that way, the app belongs to the
+terminal and ends when that window is closed; from the next sign-in on, the autostart entry runs
+it on its own.
 
 **On the guest, once:**
 
@@ -106,9 +112,6 @@ another Windows machine all work the same way.
 **Every day:** open the bookmark and press the device you want. Console, Multimedia, and
 Communications switch together, so nothing is left routed to the old endpoint.
 
-v0.2 folds host steps 3 and 4 into a single click from the tray, drops the console window
-entirely, and keeps the server alive behind the tray icon — see Roadmap.
-
 ## Build from source (developer)
 
 ```powershell
@@ -118,7 +121,7 @@ cargo run              # starts the resident supervisor
 cargo test
 cargo clippy --all-targets --all-features -- -D warnings
 cargo fmt --all
-npm test               # npm launcher (bin/audioremote.js)
+npm test               # npm launcher, Web UI and publish workflows
 ```
 
 `cargo build --release` produces `target/release/RemoteAudio.exe`.
@@ -201,6 +204,31 @@ speaker's own volume depends on the speaker: Windows passes it on only when the
 speaker supports AVRCP Absolute Volume, and otherwise only lowers what the PC
 sends.
 
+## HTTP API
+
+What the Web UI uses, for scripts and shortcuts. LAN clients send
+`Authorization: Bearer <token>`. A refused token (`401`) or address (`403`) is answered in plain
+text, any other error as JSON with a `message`.
+
+| Request | What it does |
+|---|---|
+| `GET /api/status` | version, bind address, current default device per role |
+| `GET /api/devices` | playback devices with `id`, `name`, `state` and default flags |
+| `POST /api/devices/<id>/default` | switch all three roles to a device. `204` when done; `400` when it is not an active playback device, `500` when Windows does not know the ID |
+| `POST /api/devices/<id>/connect`, `…/disconnect` | see Bluetooth speakers |
+| `GET /api/volume`, `POST /api/volume` | see Volume and mute |
+| `POST /api/test-sound` | play a short tone on the host's current default output |
+| `POST /api/restart` | restart the server. `202` when accepted; `501` when it was started with `RemoteAudio serve`, where nothing would start it again |
+
+A device ID contains `{`, `}` and `.`, so percent-encode it in the URL:
+
+```powershell
+$h = @{ Authorization = "Bearer <token>" }
+$base = "http://<host>:17650"
+$d = (Invoke-RestMethod "$base/api/devices" -Headers $h).devices | Where-Object name -like "Headphones*"
+Invoke-RestMethod "$base/api/devices/$([uri]::EscapeDataString($d.id))/default" -Method Post -Headers $h
+```
+
 ## Start at logon
 
 Register the current executable in the per-user HKCU Run key:
@@ -246,7 +274,7 @@ API) does not change between versions.
 
 ## Configuration
 
-Config lives at `%APPDATA%\audioremote\config.toml` (created automatically on first run). See the UX mockup for the concrete layout; the shape is roughly:
+Config lives at `%APPDATA%\audioremote\config.toml` (created automatically on first run). It looks like this:
 
 ```toml
 [server]
@@ -302,7 +330,7 @@ Device usage history (for `device_sort = "recent"`) is stored separately in `%AP
 - **Revocation is immediate.** The running server re-reads the token set when `config.toml` changes (checked at most once a second), so `token revoke` stops a leaked token without a restart. Writes are atomic, so the server never reads a half-saved file.
 - **DNS-rebinding guard**: a request is accepted only when its `Host` header matches loopback or a current LAN IP, so a malicious page whose DNS re-resolves to `127.0.0.1` cannot reach the API. Applies to the Web UI assets as well, not just the API.
 - Optional **allowlist** (`allowed_networks`) refuses source IPs outside the listed networks before token checking. Loopback (the host itself) is exempt unless `loopback_bypass = false`, which subjects loopback requests to the list as well.
-- **Cross-origin writes are refused.** Because loopback skips the token, any web page could otherwise `fetch()` a device switch at `127.0.0.1` while you browse. State-changing requests must carry `Sec-Fetch-Site: same-origin`/`none` and, when an `Origin` is present, an authority matching the request's `Host`. Non-browser clients (curl, scripts) send neither header and are unaffected. No CORS handler is installed, so cross-origin **reads** stay blocked by the browser.
+- **Cross-origin writes are refused.** Because loopback skips the token, any web page could otherwise `fetch()` a device switch at `127.0.0.1` while you browse. When a browser sends `Sec-Fetch-Site`, a state-changing request must say `same-origin` or `none`; from a browser too old to send it, the `Origin` must match the request's `Host`. Non-browser clients (curl, scripts) send neither header and are unaffected. No CORS handler is installed, so cross-origin **reads** stay blocked by the browser.
 - **Framing is refused** (`Content-Security-Policy: frame-ancestors 'none'` + `X-Frame-Options: DENY`), so the token-free loopback UI cannot be used for clickjacking. Every response also carries `X-Content-Type-Options: nosniff` and `Referrer-Policy: no-referrer`.
 - **Tokens are masked in console output.** Resident mode does not print share URLs. Direct `serve` masks existing tokens on startup; only a newly generated first-run token is shown there, while the explicit `RemoteAudio share` command prints full URLs on demand. `token list` masks by default (`--show` to reveal). This keeps live credentials out of scrollback, screen shares and redirected logs.
 - The resident welcome screen does **not** copy a live share URL silently at launch. It explains that the URL contains a connection token and copies it only after the user presses the setup button or the tray copy action; the completion dialog says what was copied.
@@ -352,7 +380,7 @@ revoke it. Accordingly:
   the proxy and leave `allowed_networks` empty: when it is set, relayed requests
   (and, with `loopback_bypass = false`, every request from the proxy) are refused
   like any other address outside the list.
-- Automatic HTTPS provisioning (mkcert, self-signed helpers) stays out of scope
+- Automatic HTTPS provisioning (mkcert, self-signed helpers) stays out of scope;
   see Non-goals.
 
 ## Non-goals and deferred work
@@ -379,7 +407,9 @@ audioremote/
 ├── web/                        embedded Web UI (vanilla JS, no build step)
 ├── bin/audioremote.js          npm launcher (resolves + runs the native binary)
 ├── npm/platforms/              per-platform npm packages carrying the .exe
-├── test/                       node:test suite for the npm launcher
+├── test/                       node:test suite (npm launcher, Web UI, publish workflows)
+├── packaging/                  winget / MSIX / Scoop sources and the exe manifest
+├── assets/                     icon source and MSIX logos
 ├── Cargo.toml                  package definition
 ├── CLAUDE.md / AGENTS.md       AI entry points
 ├── LICENSE                     MIT

@@ -5,10 +5,12 @@ job in `.github/workflows/release.yml` opens the pull request at every release,
 because `wingetcreate update` edits manifests that already exist upstream — it
 cannot create a package that has never been there.
 
-Current status (2026-08-04): the first submission is open as
-[#411865](https://github.com/microsoft/winget-pkgs/pull/411865). Wait for that
-PR to merge before testing the live `winget install` path or adding
-`WINGET_PKGS_TOKEN` for later releases.
+Current status: nothing is published yet. The first attempt,
+[#411865](https://github.com/microsoft/winget-pkgs/pull/411865), was closed on
+2026-08-05 without merging: the manifests were not under a `<version>/` folder,
+and v0.2.0 was close. The next submission is a new pull request after v0.2.0 is
+out. Until it is merged, `winget install` finds nothing and
+`WINGET_PKGS_TOKEN` has no use.
 
 ## What is in this folder
 

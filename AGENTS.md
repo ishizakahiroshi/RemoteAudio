@@ -11,12 +11,6 @@ This repository's operational guidance is maintained in `CLAUDE.md`.
 
 ## Non-negotiables (full detail in CLAUDE.md)
 
-<!-- TODO: プロジェクト固有の絶対ルールを 2〜4 個。例:
-- 実データ（PII・本番 ID・トークン）は絶対にコミットしない
-- 既定は dry-run。実操作は明示フラグ必須
-- 公開 fixture はダミーのみ
--->
-
 - ビルド・コミット禁止、secrets-scan 責務、plan/bugfix/pending md の作成ルール等の AI 作業共通ルールは、各利用者のグローバル AI 設定に従う（作者環境の例: `~/.claude/CLAUDE.md` および `~/.claude/guides/`）
 - secrets-scan のこのリポジトリの配線（scanner パス・手動実行コマンド等）は `CLAUDE.md` の「secrets-scan（このリポジトリの配線）」節を参照
 
