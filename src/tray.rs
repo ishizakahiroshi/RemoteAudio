@@ -19,13 +19,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{GlobalFree, HANDLE, HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::Com::CoTaskMemFree;
-use windows::Win32::System::DataExchange::{
-    CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
-};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
 use windows::Win32::UI::Shell::{
     FOLDERID_Desktop, SHGetKnownFolderPath, Shell_NotifyIconW, KF_FLAG_DEFAULT, NIF_ICON,
     NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NIM_SETVERSION, NINF_KEY, NIN_SELECT,
@@ -44,6 +40,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use crate::assets;
 use crate::callout;
+use crate::clipboard;
 use crate::config::{self, Config};
 use crate::lang::Strings;
 use crate::net::{self, ShareEntry};
@@ -350,11 +347,14 @@ impl Tray {
             return "tray.setup.failedBody";
         };
         let packaged = crate::autostart::packaged();
-        // Started out of a zip (or anything else under %TEMP%): a logon entry
-        // and a program-scoped firewall rule naming this path would both stop
-        // working once the folder is cleaned up. Say so instead of writing them.
-        if !packaged && crate::autostart::in_temp_dir(&exe) {
-            return "tray.setup.tempBody";
+        // Started out of a zip (or anything else under %TEMP%), or with npx: a
+        // logon entry and a program-scoped firewall rule naming this path would
+        // both stop working once the folder is cleaned up. Say so instead of
+        // writing them.
+        if !packaged {
+            if let Some(place) = crate::autostart::throwaway_location(&exe) {
+                return place.setup_key();
+            }
         }
 
         // The Store build has neither half to do: `windows.startupTask` and
@@ -379,12 +379,13 @@ impl Tray {
 
         let cfg = load_config(&self.config_path);
         let shares = net::build_share_entries(&cfg, cfg.share_token());
-        let copied = match shares.first() {
+        let share = match shares.first() {
             // The physical NIC sorts first, which is the right guess on a
             // Hyper-V host where vEthernet adapters are always present too. A
             // wrong guess is one menu click away from being corrected.
-            Some(entry) => self.copy(&entry.url),
-            None => false,
+            Some(entry) if self.copy(&entry.url) => ShareCopy::Copied,
+            Some(_) => ShareCopy::Failed,
+            None => ShareCopy::NoUrl,
         };
 
         if autostart_ok {
@@ -392,7 +393,7 @@ impl Tray {
             // welcome window should offer "open", not a second UAC prompt.
             self.edit_config(|cfg| cfg.tray.setup_done = true);
         }
-        setup_outcome(packaged, autostart_ok, firewall_ok, copied)
+        setup_outcome(packaged, autostart_ok, firewall_ok, share)
     }
 
     /// Read-modify-write `config.toml`.
@@ -611,18 +612,12 @@ impl Tray {
         welcome::report_with_title(&self.strings, "tray.share.title", body);
     }
 
-    /// Put `text` on the clipboard. Returns whether it got there — the caller
-    /// tells the user, because a silent no-op after "Copy" is indistinguishable
-    /// from a successful copy of nothing.
-    fn copy(&self, text: &str) -> bool {
-        unsafe {
-            if OpenClipboard(self.hwnd).is_err() {
-                return false;
-            }
-            let result = write_clipboard(text);
-            let _ = CloseClipboard();
-            result
-        }
+    /// Put a share URL on the clipboard, kept out of the clipboard history (see
+    /// [`clipboard`]). Returns whether it got there — the caller tells the user,
+    /// because a silent no-op after "Copy" is indistinguishable from a
+    /// successful copy of nothing.
+    fn copy(&self, url: &str) -> bool {
+        clipboard::copy_private(self.hwnd, url)
     }
 
     fn create_shortcut(&self, entry: &ShareEntry) {
@@ -788,6 +783,16 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
 
 // ---- helpers ----------------------------------------------------------------
 
+/// What became of the share URL the setup puts on the clipboard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ShareCopy {
+    Copied,
+    /// There is one, but it is not on the clipboard: another program holds
+    /// that, or the copy could not be kept out of the clipboard history.
+    Failed,
+    NoUrl,
+}
+
 /// Which sentence the setup should end on.
 ///
 /// The most important shortfall, not a list: the user needs the one thing that
@@ -797,21 +802,23 @@ fn setup_outcome(
     packaged: bool,
     autostart_ok: bool,
     firewall_ok: bool,
-    copied: bool,
+    share: ShareCopy,
 ) -> &'static str {
     if packaged {
         // Neither of the other two shortfalls can occur here — the Store build
         // never touches the registry or the firewall — so the only thing left to
         // report on is whether there was a URL to hand over.
-        return if copied {
-            "tray.setup.packagedBody"
-        } else {
-            "tray.setup.packagedNoShareBody"
+        return match share {
+            ShareCopy::Copied => "tray.setup.packagedBody",
+            ShareCopy::Failed => "tray.setup.packagedCopyFailedBody",
+            ShareCopy::NoUrl => "tray.setup.packagedNoShareBody",
         };
     }
     if !autostart_ok {
         "tray.setup.failedBody"
-    } else if !copied {
+    } else if share == ShareCopy::Failed {
+        "tray.setup.copyFailedBody"
+    } else if share == ShareCopy::NoUrl {
         "tray.setup.noShareBody"
     } else if !firewall_ok {
         "tray.setup.noFirewallBody"
@@ -823,39 +830,6 @@ fn setup_outcome(
 unsafe fn append(menu: HMENU, flags: MENU_ITEM_FLAGS, id: usize, text: &str) {
     let wide_text = wide(text);
     let _ = AppendMenuW(menu, flags, id, PCWSTR(wide_text.as_ptr()));
-}
-
-unsafe fn write_clipboard(text: &str) -> bool {
-    // Spelled out rather than imported: windows-rs only exports the constant
-    // from `Win32_System_Ole`, and pulling that whole feature in for one number
-    // that has been 13 since Windows NT is not a trade worth making.
-    const CF_UNICODETEXT: u32 = 13;
-
-    if EmptyClipboard().is_err() {
-        return false;
-    }
-    let units = wide(text);
-    let bytes = std::mem::size_of_val(units.as_slice());
-    let Ok(handle) = GlobalAlloc(GMEM_MOVEABLE, bytes) else {
-        return false;
-    };
-    let target = GlobalLock(handle);
-    if target.is_null() {
-        let _ = GlobalFree(handle);
-        return false;
-    }
-    std::ptr::copy_nonoverlapping(units.as_ptr(), target.cast::<u16>(), units.len());
-    let _ = GlobalUnlock(handle);
-
-    // Ownership transfers on success, so the block is only ours to free when the
-    // handover failed. Freeing it after a successful call would be a
-    // use-after-free the moment anything pasted.
-    if SetClipboardData(CF_UNICODETEXT, HANDLE(handle.0)).is_ok() {
-        true
-    } else {
-        let _ = GlobalFree(handle);
-        false
-    }
 }
 
 /// Copy a string into a fixed-size wide buffer, NUL-terminated and truncated to
@@ -936,12 +910,30 @@ fn to_io(e: windows::core::Error) -> std::io::Error {
 
 #[cfg(test)]
 mod tests {
-    use super::{address_of, fill, listening_address, shortcut_path};
+    use super::{address_of, fill, listening_address, setup_outcome, shortcut_path, ShareCopy};
     use super::{toggle_item, ID_OPEN, ID_QUIT, ID_RESTART, ID_SHARE_BASE, ID_START, ID_STOP};
     use crate::config::Config;
     use crate::net::ShareEntry;
     use crate::supervisor::SupervisorState;
     use std::path::Path;
+
+    #[test]
+    fn a_setup_whose_copy_failed_does_not_say_there_is_nothing_to_copy() {
+        for language in ["en", "ja"] {
+            let strings = crate::lang::Strings::load(language);
+            for packaged in [false, true] {
+                let body = |share| strings.get(setup_outcome(packaged, true, true, share));
+                let failed = body(ShareCopy::Failed);
+                assert_ne!(failed, body(ShareCopy::NoUrl));
+                assert_ne!(failed, body(ShareCopy::Copied));
+                // Where to try again, in the words on the menu.
+                assert!(
+                    failed.contains(&strings.get("tray.menu.copyShare")),
+                    "{failed}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn the_stop_and_start_items_carry_their_own_command() {

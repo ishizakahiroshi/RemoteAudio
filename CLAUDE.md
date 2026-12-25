@@ -44,7 +44,9 @@ Windows 11 ホスト（ホスト）の**既定音声出力デバイス**を、�
 - `src/server.rs` — HTTP。層順は外側から securityヘッダ → networkガード（CIDR / Host・static も含む全 request）→ API ミドルウェア（same-origin + bearer）→ handler。Core Audio 呼出しは全て `AudioGate`（単一ロック + `spawn_blocking`）経由
 - `src/auth.rs` — 稼働中の token 集合（config.toml 変更を mtime 監視で再読込）
 - `src/audio/` — Core Audio ラッパー。`GetId` の `PWSTR` は `CoTaskString` で必ず `CoTaskMemFree`
-- `bin/audioremote.js` / `test/launcher.test.mjs` — npm ランチャーとその node:test
+- `bin/audioremote.js` / `test/launcher.test.mjs` — npm ランチャーとその node:test。**常駐の起動（引数なし・`supervise`）だけは端末から切り離し**、アプリの stdout に出る 1 行の報告（`src/launcher.rs`）を待って、文と終了コードを端末へ渡す。ほかの命令は端末につないだまま
+- `src/launcher.rs` — 上の報告の送り側。最初のサーバーの成否は、子の `serve` が stdout の印で `src/supervisor.rs` へ伝える（`tests/supervised_start.rs` が実物の exe で確かめる）。**報告の後は stdout を読む相手がいない**ので、パイプは起動時に取り上げてある
+- `src/clipboard.rs` — 共有 URL のコピー。クリップボードの履歴と端末間の同期から外す印を、本文より先に置く。**印を置けないときはコピーごと失敗させる**。Web UI のコピーボタンでは同じ印を付けられない（画面と README にそう書いてある）
 - `web/` — 埋め込む Web UI。`test/web-token.test.mjs` が `app.js` を擬似 DOM で動かして確かめる（`npm test`）
 - `Cargo.toml` — パッケージ定義（`name = "audioremote"` / `version = "0.1.0"`。crates.io には予約用 `0.0.0` と本リリース `0.1.0` が併存）
 - `docs/local/` — plan / recap / bugfix / pending（**gitignore・非公開**。"local" の名のとおり追跡しない。公開したい開発ドキュメントは `docs/` 直下へ置く）

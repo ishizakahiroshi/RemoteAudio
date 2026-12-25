@@ -280,9 +280,13 @@ pub fn build_router(state: AppState) -> Router {
 }
 
 pub async fn serve(state: AppState, addr: SocketAddr) -> Result<(), std::io::Error> {
+    let supervised = state.supervised;
     let app = build_router(state);
     let listener = tokio::net::TcpListener::bind(addr).await?;
     println!("[listening] http://{addr}/");
+    if supervised {
+        crate::supervisor::tell_parent_listening();
+    }
     axum::serve(
         listener,
         app.into_make_service_with_connect_info::<SocketAddr>(),
