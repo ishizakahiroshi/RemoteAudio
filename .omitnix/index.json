@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "generated": {
-    "commit": "eb066c90ce5cf9964ff0367f187050eaa015ce2a",
+    "commit": "51aa06abd4122aaadeeccd36aea6a5670765a17c",
     "dirty": true,
     "tool": "omitnix 0.1.4",
     "partial": false,
@@ -138,11 +138,11 @@
     "discovery_note": ""
   },
   "coverage": {
-    "discovered": 81,
+    "discovered": 82,
     "analyzed": 37,
     "unresolved": 1,
     "unknown": 0,
-    "unclaimed": 43,
+    "unclaimed": 44,
     "skipped_by_config": 0
   },
   "files": [
@@ -231,6 +231,14 @@
     },
     {
       "path": "AGENTS.md",
+      "adapter": null,
+      "status": "unclaimed",
+      "fields": {},
+      "unresolved": [],
+      "reason": "no adapter claims '.md'"
+    },
+    {
+      "path": "CHANGELOG.md",
       "adapter": null,
       "status": "unclaimed",
       "fields": {},
@@ -1428,7 +1436,7 @@
       "fields": {
         "summary": {
           "state": "value",
-          "value": "Remote Audio v0.1 built-in Web UI."
+          "value": "Remote Audio built-in Web UI."
         },
         "authentication": {
           "state": "not_configured"

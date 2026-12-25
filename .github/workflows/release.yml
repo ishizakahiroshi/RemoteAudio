@@ -66,6 +66,8 @@ jobs:
           # behind, `audioremote@<new>` installs the old binary, which since
           # v0.2 has the wrong file name and fails to start for every user.
           test "$(node -p "require('./package.json').optionalDependencies['@ishizakahiroshi/audioremote-win32-x64']")" = "$version"
+          # The GitHub Release opens with this version's CHANGELOG section.
+          grep -qF "## [$version]" CHANGELOG.md
       - name: Require a green Validate run for this commit
         shell: bash
         env:
@@ -161,7 +163,12 @@ jobs:
             echo "release $tag already exists; refusing to mutate immutable assets" >&2
             exit 1
           fi
-          gh release create "$tag" release/* --generate-notes --title "$tag" --verify-tag
+          # What changed for users comes first; GitHub's list of pull requests
+          # follows it.
+          awk -v heading="## [${tag#v}]" \
+            'on && /^## \[/ {exit} on {print} index($0, heading) == 1 {on = 1}' CHANGELOG.md > changes.md
+          grep -q '[^[:space:]]' changes.md
+          gh release create "$tag" release/* --notes-file changes.md --generate-notes --title "$tag" --verify-tag
           gh release view "$tag" --json body -q .body \
             | awk '/^## SHA256 checksums/{exit} {print}' > release-notes.md
           {
