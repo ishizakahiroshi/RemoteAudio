@@ -601,7 +601,13 @@ fn run_serve(no_open: bool) {
 
     if let Err(e) = rt.block_on(server::serve(state, addr)) {
         eprintln!("[fatal] server: {e}");
-        give_up(launcher::listen_failure(&strings, &e, addr, &shown_path));
+        give_up(launcher::listen_failure(
+            &strings,
+            &e,
+            addr,
+            &shown_path,
+            started_with_npx(),
+        ));
     }
 }
 

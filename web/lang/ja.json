@@ -165,8 +165,8 @@
   "launch.started": "Remote Audio は通知領域（時計の左）で動いています。この端末を閉じても動き続けます。",
   "launch.howTo": "  開く:   {url}\n  止める: 時計の左にある Remote Audio のアイコンを右クリックし、「{quit}」を選ぶ",
   "launch.npxNote": "npx で起動したため、サインイン時の自動起動は登録できません（npx の置き場は一時的なもので、消えることがあります）。ふだん使うときは、いまの Remote Audio を止めてから npm i -g audioremote で入れてください。以後は audioremote で起動できます。",
-  "launch.portInUse": "ポート {port} は、ほかのプログラムが使っています。\n\nそのプログラムを終わらせるか、audioremote setup で別のポートに変えてから、もう一度起動してください。",
-  "launch.portRefused": "ポート {port} を Windows が使わせてくれませんでした。ほかのプログラムが占有しているか、Windows が予約している番号です。\n\naudioremote setup で別のポートに変えてから、もう一度起動してください。",
+  "launch.portInUse": "ポート {port} は、ほかのプログラムが使っています。\n\nそのプログラムを終わらせるか、{setup} で別のポートに変えてから、もう一度起動してください。",
+  "launch.portRefused": "ポート {port} を Windows が使わせてくれませんでした。ほかのプログラムが占有しているか、Windows が予約している番号です。\n\n{setup} で別のポートに変えてから、もう一度起動してください。",
   "launch.noSuchAddress": "設定ファイルの bind にあるアドレス {address} は、この PC にありません。\n\n設定ファイル: {path}\n\nこの PC のアドレスに直すか、\"0.0.0.0\"（すべてのアドレス）にしてから、もう一度起動してください。",
   "launch.badServerSettings": "設定ファイルの [server] に使えない値があります。\n\n{detail}\n\n設定ファイル: {path}\n\n直してから、もう一度起動してください。",
 

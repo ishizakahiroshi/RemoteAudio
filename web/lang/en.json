@@ -165,8 +165,8 @@
   "launch.started": "Remote Audio is running in the notification area, next to the clock. It keeps running when you close this terminal.",
   "launch.howTo": "  Open:  {url}\n  Stop:  right-click the Remote Audio icon next to the clock and choose \"{quit}\"",
   "launch.npxNote": "Started with npx, it cannot be registered to start at sign-in: npx keeps the app in a temporary place that can be cleaned up. To use it every day, stop this one and install it with npm i -g audioremote. From then on, audioremote starts it.",
-  "launch.portInUse": "Port {port} is in use by another program.\n\nClose that program, or pick another port with audioremote setup, and start again.",
-  "launch.portRefused": "Windows did not allow the use of port {port}. Another program holds it, or Windows has reserved it.\n\nPick another port with audioremote setup and start again.",
+  "launch.portInUse": "Port {port} is in use by another program.\n\nClose that program, or pick another port with {setup}, and start again.",
+  "launch.portRefused": "Windows did not allow the use of port {port}. Another program holds it, or Windows has reserved it.\n\nPick another port with {setup} and start again.",
   "launch.noSuchAddress": "The address {address}, set as bind in the settings file, does not belong to this PC.\n\nSettings file: {path}\n\nChange it to an address of this PC, or to \"0.0.0.0\" for all of them, and start again.",
   "launch.badServerSettings": "The settings file has a value under [server] that cannot be used.\n\n{detail}\n\nSettings file: {path}\n\nCorrect it and start again.",
 

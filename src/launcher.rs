@@ -117,11 +117,13 @@ fn failed_text(strings: &Strings, body: &str) -> String {
 }
 
 /// Why the server is not listening on `addr`, in words that name what to do.
+/// `from_npx`: there is no `audioremote` command to send the user to.
 pub fn listen_failure(
     strings: &Strings,
     error: &io::Error,
     addr: SocketAddr,
     config_path: &str,
+    from_npx: bool,
 ) -> String {
     let key = match error.kind() {
         io::ErrorKind::AddrInUse => "launch.portInUse",
@@ -131,9 +133,15 @@ pub fn listen_failure(
         io::ErrorKind::AddrNotAvailable => "launch.noSuchAddress",
         _ => "tray.cannotStart.otherBody",
     };
+    let setup = if from_npx {
+        "npx audioremote setup"
+    } else {
+        "audioremote setup"
+    };
     strings.format(
         key,
         &[
+            ("setup", setup),
             ("address", &addr.ip().to_string()),
             ("port", &addr.port().to_string()),
             ("path", config_path),
@@ -191,11 +199,15 @@ mod tests {
         for language in ["en", "ja"] {
             let strings = Strings::load(language);
             for kind in [io::ErrorKind::AddrInUse, io::ErrorKind::PermissionDenied] {
-                let text =
-                    listen_failure(&strings, &io::Error::from(kind), addr, r"X:\config.toml");
-                assert!(text.contains("17650"), "{text}");
-                assert!(text.contains("audioremote setup"), "{text}");
-                assert!(!text.contains('{'), "{text}");
+                let error = io::Error::from(kind);
+                for from_npx in [false, true] {
+                    let text = listen_failure(&strings, &error, addr, r"X:\config.toml", from_npx);
+                    assert!(text.contains("17650"), "{text}");
+                    assert!(text.contains("audioremote setup"), "{text}");
+                    // npx puts no `audioremote` on the PATH.
+                    assert_eq!(text.contains("npx audioremote setup"), from_npx, "{text}");
+                    assert!(!text.contains('{'), "{text}");
+                }
             }
         }
     }
@@ -205,7 +217,13 @@ mod tests {
         let addr: SocketAddr = "192.0.2.10:17650".parse().unwrap();
         let error = io::Error::from(io::ErrorKind::AddrNotAvailable);
         for language in ["en", "ja"] {
-            let text = listen_failure(&Strings::load(language), &error, addr, r"X:\config.toml");
+            let text = listen_failure(
+                &Strings::load(language),
+                &error,
+                addr,
+                r"X:\config.toml",
+                false,
+            );
             assert!(text.contains("192.0.2.10"), "{text}");
             assert!(text.contains("bind"), "{text}");
             assert!(text.contains(r"X:\config.toml"), "{text}");
@@ -217,7 +235,7 @@ mod tests {
     fn any_other_problem_keeps_what_windows_said() {
         let addr: SocketAddr = "0.0.0.0:17650".parse().unwrap();
         let error = io::Error::other("something else entirely");
-        let text = listen_failure(&Strings::load("en"), &error, addr, r"X:\config.toml");
+        let text = listen_failure(&Strings::load("en"), &error, addr, r"X:\config.toml", false);
         assert!(text.contains("something else entirely"), "{text}");
     }
 }
