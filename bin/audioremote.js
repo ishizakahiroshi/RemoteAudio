@@ -104,17 +104,28 @@ const sayTo = (stream, text) => new Promise((done) => stream.write(text, () => d
  *  the start went, pass that on, and return the exit code. */
 export async function launchResident(binary, argv, options = {}) {
   const { env = process.env, timeoutMs = REPORT_TIMEOUT_MS, say = sayTo } = options;
+  const cannotRun = async (error) => {
+    await say(process.stderr, `audioremote: failed to start native binary: ${error.message}\n`);
+    return 2;
+  };
   // `detached` does two things here: the app gets no share in this console, and
   // Node leaves it out of the job object that ends its other children with it.
-  const path = resolvePath(binary);
-  const child = spawn(path, argv, {
-    detached: true,
-    // Its own folder, not the terminal's: Windows does not let anyone delete or
-    // rename a folder that is some process's working directory.
-    cwd: dirname(path),
-    stdio: ["ignore", "pipe", "ignore"],
-    env: { ...env, [LAUNCHER_ENV]: "1" },
-  });
+  let child;
+  try {
+    child = spawn(resolvePath(binary), argv, {
+      detached: true,
+      // Windows does not let anyone rename or delete a folder that is some
+      // process's working directory. So neither the terminal's folder nor the
+      // app's own, which npm moves aside to update the package.
+      cwd: process.env.SystemRoot,
+      stdio: ["ignore", "pipe", "ignore"],
+      env: { ...env, [LAUNCHER_ENV]: "1" },
+    });
+  } catch (error) {
+    // Only some failures come as an event; a file that is there but is no
+    // program is thrown.
+    return cannotRun(error);
+  }
 
   let timer;
   let onInterrupt;
@@ -142,13 +153,7 @@ export async function launchResident(binary, argv, options = {}) {
     await say(ok ? process.stdout : process.stderr, `${message}\n`);
     return ok ? 0 : 1;
   }
-  if (outcome.error) {
-    await say(
-      process.stderr,
-      `audioremote: failed to start native binary: ${outcome.error.message}\n`,
-    );
-    return 2;
-  }
+  if (outcome.error) return cannotRun(outcome.error);
   if (outcome.interrupted) {
     child.kill();
     return 130;

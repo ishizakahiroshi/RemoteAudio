@@ -7,9 +7,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, rmdirSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, realpathSync, rmSync, rmdirSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
@@ -249,6 +249,38 @@ for (const args of [[], ["supervise"]]) {
     );
   });
 }
+
+test("the resident app does not hold on to the folders it was started from", async () => {
+  // Windows refuses to rename or delete a folder that is some process's working
+  // directory. In the app's own folder that would be npm, which moves the
+  // package aside to update it, and the update would fail.
+  await withResidentApp(
+    `report(true, "in " + process.cwd()); process.exit(0);`,
+    ({ env, dir }) => {
+      const result = spawnSync(process.execPath, [launcher], { encoding: "utf8", env, cwd: dir, timeout: 30_000 });
+      assert.equal(result.status, 0, result.stderr);
+      const cwd = /^in (.+)$/m.exec(result.stdout)?.[1];
+      for (const held of [dir, dirname(process.execPath)]) {
+        assert.ok(relative(cwd, realpathSync(held)) !== "", `it stays in ${held}`);
+      }
+    },
+  );
+});
+
+test("a damaged native binary is explained, not thrown", () => {
+  // Node reports a missing file through an event but throws for a file that is
+  // there and is no program: a broken download, or one a policy blocks.
+  const dir = mkdtempSync(join(tmpdir(), "audioremote-damaged-"));
+  try {
+    const damaged = join(dir, "RemoteAudio.exe");
+    writeFileSync(damaged, "not a program");
+    const result = runLauncher([], damaged);
+    assert.equal(result.status, 2, result.stderr);
+    assert.match(result.stderr, /^audioremote: failed to start native binary: .+\n$/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 test("a resident app that could not start is a failed command that says why", async () => {
   await withResidentApp(
