@@ -35,7 +35,7 @@ Windows 11 ホスト（ホスト）の**既定音声出力デバイス**を、�
 | MSRV | `rust-version = "1.85"`（lock 済み依存の実効下限。`validate.yml` の MSRV job で固定検証） |
 | 配布（主） | npm レジストリ（Rust exe を optionalDependencies でプラットフォーム別に同梱） |
 | 配布（副） | crates.io（`cargo install audioremote`）／ GitHub Releases（exe + SHA256SUMS・未署名） |
-| 配布（v0.2 で追加） | winget（`ishizakahiroshi.AudioRemote`）。GitHub Releases の zip を指すだけで、ビルド経路は増やさない。マニフェスト原本は `packaging/winget/` |
+| 配布（v0.2 で追加） | winget（`ishizakahiroshi.RemoteAudio`）。GitHub Releases の zip を指すだけで、ビルド経路は増やさない。マニフェスト原本は `packaging/winget/` |
 | 配布（v0.2 で追加） | Microsoft Store（表示名 `Remote Audio`、Product ID `9PC6L3B67FV9`、MSIX identity `ishizakahiroshi.RemoteAudio`。ホスト exe の MSIX、Store が再署名するので証明書不要。初回提出待ち） |
 
 ## ディレクトリ構成

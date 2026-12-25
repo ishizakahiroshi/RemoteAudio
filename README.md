@@ -60,7 +60,7 @@ native executable distributed by v0.2 and later is `RemoteAudio.exe`.
 **winget** (v0.2; available after the first manifest submission):
 
 ```powershell
-winget install ishizakahiroshi.AudioRemote
+winget install ishizakahiroshi.RemoteAudio
 ```
 
 **Microsoft Store**: **Remote Audio** is reserved and the MSIX identity is now

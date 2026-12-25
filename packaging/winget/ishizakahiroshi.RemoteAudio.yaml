@@ -10,7 +10,7 @@
 # exist yet is a broken package. `wingetcreate update` in release.yml bumps
 # these three files at each release.
 
-PackageIdentifier: ishizakahiroshi.AudioRemote
+PackageIdentifier: ishizakahiroshi.RemoteAudio
 PackageVersion: 0.1.0
 DefaultLocale: en-US
 ManifestType: version
