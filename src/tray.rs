@@ -379,12 +379,13 @@ impl Tray {
 
         let cfg = load_config(&self.config_path);
         let shares = net::build_share_entries(&cfg, cfg.share_token());
-        let copied = match shares.first() {
+        let share = match shares.first() {
             // The physical NIC sorts first, which is the right guess on a
             // Hyper-V host where vEthernet adapters are always present too. A
             // wrong guess is one menu click away from being corrected.
-            Some(entry) => self.copy(&entry.url),
-            None => false,
+            Some(entry) if self.copy(&entry.url) => ShareCopy::Copied,
+            Some(_) => ShareCopy::Failed,
+            None => ShareCopy::NoUrl,
         };
 
         if autostart_ok {
@@ -392,7 +393,7 @@ impl Tray {
             // welcome window should offer "open", not a second UAC prompt.
             self.edit_config(|cfg| cfg.tray.setup_done = true);
         }
-        setup_outcome(packaged, autostart_ok, firewall_ok, copied)
+        setup_outcome(packaged, autostart_ok, firewall_ok, share)
     }
 
     /// Read-modify-write `config.toml`.
@@ -782,6 +783,16 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
 
 // ---- helpers ----------------------------------------------------------------
 
+/// What became of the share URL the setup puts on the clipboard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ShareCopy {
+    Copied,
+    /// There is one, but it is not on the clipboard: another program holds
+    /// that, or the copy could not be kept out of the clipboard history.
+    Failed,
+    NoUrl,
+}
+
 /// Which sentence the setup should end on.
 ///
 /// The most important shortfall, not a list: the user needs the one thing that
@@ -791,21 +802,23 @@ fn setup_outcome(
     packaged: bool,
     autostart_ok: bool,
     firewall_ok: bool,
-    copied: bool,
+    share: ShareCopy,
 ) -> &'static str {
     if packaged {
         // Neither of the other two shortfalls can occur here — the Store build
         // never touches the registry or the firewall — so the only thing left to
         // report on is whether there was a URL to hand over.
-        return if copied {
-            "tray.setup.packagedBody"
-        } else {
-            "tray.setup.packagedNoShareBody"
+        return match share {
+            ShareCopy::Copied => "tray.setup.packagedBody",
+            ShareCopy::Failed => "tray.setup.packagedCopyFailedBody",
+            ShareCopy::NoUrl => "tray.setup.packagedNoShareBody",
         };
     }
     if !autostart_ok {
         "tray.setup.failedBody"
-    } else if !copied {
+    } else if share == ShareCopy::Failed {
+        "tray.setup.copyFailedBody"
+    } else if share == ShareCopy::NoUrl {
         "tray.setup.noShareBody"
     } else if !firewall_ok {
         "tray.setup.noFirewallBody"
@@ -897,12 +910,30 @@ fn to_io(e: windows::core::Error) -> std::io::Error {
 
 #[cfg(test)]
 mod tests {
-    use super::{address_of, fill, listening_address, shortcut_path};
+    use super::{address_of, fill, listening_address, setup_outcome, shortcut_path, ShareCopy};
     use super::{toggle_item, ID_OPEN, ID_QUIT, ID_RESTART, ID_SHARE_BASE, ID_START, ID_STOP};
     use crate::config::Config;
     use crate::net::ShareEntry;
     use crate::supervisor::SupervisorState;
     use std::path::Path;
+
+    #[test]
+    fn a_setup_whose_copy_failed_does_not_say_there_is_nothing_to_copy() {
+        for language in ["en", "ja"] {
+            let strings = crate::lang::Strings::load(language);
+            for packaged in [false, true] {
+                let body = |share| strings.get(setup_outcome(packaged, true, true, share));
+                let failed = body(ShareCopy::Failed);
+                assert_ne!(failed, body(ShareCopy::NoUrl));
+                assert_ne!(failed, body(ShareCopy::Copied));
+                // Where to try again, in the words on the menu.
+                assert!(
+                    failed.contains(&strings.get("tray.menu.copyShare")),
+                    "{failed}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn the_stop_and_start_items_carry_their_own_command() {
