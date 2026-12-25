@@ -13,7 +13,8 @@ use crate::assets::WebAssets;
 /// Pack used when the preferred one is missing a key, or missing entirely.
 pub const FALLBACK: &str = "en";
 
-/// Every key the tray can render.
+/// Every key the resident app can render: on the tray and its windows, or in
+/// the terminal the npm launcher started it from.
 ///
 /// Exists purely so `cargo test` can prove each language pack carries all of
 /// them — a missing key would otherwise show up as a raw identifier in the
@@ -54,6 +55,8 @@ const TRAY_KEYS: &[&str] = &[
     "tray.setup.doneBody",
     "tray.setup.noFirewallBody",
     "tray.setup.noShareBody",
+    "tray.setup.tempBody",
+    "tray.setup.npxBody",
     "tray.setup.failedBody",
     "tray.setup.packagedBody",
     "tray.setup.packagedNoShareBody",
@@ -66,6 +69,16 @@ const TRAY_KEYS: &[&str] = &[
     "tray.share.copiedBody",
     "tray.share.copyFailedBody",
     "tray.share.noShareBody",
+    "tray.cannotStart.title",
+    "tray.cannotStart.configBody",
+    "tray.cannotStart.otherBody",
+    "launch.started",
+    "launch.howTo",
+    "launch.npxNote",
+    "launch.portInUse",
+    "launch.portRefused",
+    "launch.noSuchAddress",
+    "launch.badServerSettings",
 ];
 
 /// A resolved language pack plus its English fallback.

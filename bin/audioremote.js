@@ -4,15 +4,21 @@
 // it depends on a per-platform package (`optionalDependencies`) that ships the
 // Rust executable, resolves it here, and hands over stdio and the exit code.
 //
+// The one command that is not handed the terminal is the resident app itself
+// (no command, or `supervise`). It is meant to stay when the terminal is
+// closed, so it is started apart from it, and this process only waits to hear
+// whether the start worked.
+//
 // The resolution steps are exported so `test/launcher.test.mjs` can exercise
 // them directly — this file is the primary install channel, and a typo in a
 // package name or a swallowed exit code would otherwise only be discovered by
 // users after publish.
 
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { realpathSync } from "node:fs";
 import { createRequire } from "node:module";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve as resolvePath } from "node:path";
+import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 
 const require = createRequire(import.meta.url);
@@ -66,8 +72,104 @@ export function resolveBinary(key, options = {}) {
   }
 }
 
+/** Whether `argv` starts the app that stays in the notification area. */
+export function startsResidentApp(argv) {
+  return argv.length === 0 || argv[0] === "supervise";
+}
+
+/** Tells the native app that a launcher is reading its stdout for one report.
+ *  Both names are shared with `src/launcher.rs`. */
+const LAUNCHER_ENV = "AUDIOREMOTE_LAUNCHER";
+const REPORT_MARKER = "__audioremote_launch__ ";
+
+/** How long to wait for that report. The app gives its server 30 seconds and
+ *  reports the timeout itself, so this only ends a start that is stuck. */
+const REPORT_TIMEOUT_MS = 60_000;
+
+/** `{ ok, message }` if `line` is the app's report, otherwise null. */
+export function parseReport(line) {
+  if (!line.startsWith(REPORT_MARKER)) return null;
+  try {
+    const report = JSON.parse(line.slice(REPORT_MARKER.length));
+    return typeof report?.ok === "boolean" ? { ok: report.ok, message: String(report.message ?? "") } : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Write `text` and wait until it is out, so exiting right after loses nothing. */
+const sayTo = (stream, text) => new Promise((done) => stream.write(text, () => done()));
+
+/** Start the resident app apart from this terminal, wait until it reports how
+ *  the start went, pass that on, and return the exit code. */
+export async function launchResident(binary, argv, options = {}) {
+  const { env = process.env, timeoutMs = REPORT_TIMEOUT_MS, say = sayTo } = options;
+  // `detached` does two things here: the app gets no share in this console, and
+  // Node leaves it out of the job object that ends its other children with it.
+  const path = resolvePath(binary);
+  const child = spawn(path, argv, {
+    detached: true,
+    // Its own folder, not the terminal's: Windows does not let anyone delete or
+    // rename a folder that is some process's working directory.
+    cwd: dirname(path),
+    stdio: ["ignore", "pipe", "ignore"],
+    env: { ...env, [LAUNCHER_ENV]: "1" },
+  });
+
+  let timer;
+  let onInterrupt;
+  const outcome = await new Promise((settle) => {
+    timer = setTimeout(() => settle({ timedOut: true }), timeoutMs);
+    onInterrupt = () => settle({ interrupted: true });
+    process.once("SIGINT", onInterrupt);
+    child.once("error", (error) => settle({ error }));
+    // `close`, not `exit`: it comes after everything the app printed was read.
+    child.once("close", (code) => settle({ ended: code }));
+    createInterface({ input: child.stdout }).on("line", (line) => {
+      const report = parseReport(line);
+      if (report) settle({ report });
+    });
+  });
+  clearTimeout(timer);
+  process.removeListener("SIGINT", onInterrupt);
+
+  // Let go of the app: from here on nothing of it keeps this process waiting.
+  child.stdout?.destroy();
+  child.unref();
+
+  if (outcome.report) {
+    const { ok, message } = outcome.report;
+    await say(ok ? process.stdout : process.stderr, `${message}\n`);
+    return ok ? 0 : 1;
+  }
+  if (outcome.error) {
+    await say(
+      process.stderr,
+      `audioremote: failed to start native binary: ${outcome.error.message}\n`,
+    );
+    return 2;
+  }
+  if (outcome.interrupted) {
+    child.kill();
+    return 130;
+  }
+  if (outcome.timedOut) {
+    child.kill();
+    await say(
+      process.stderr,
+      `audioremote: Remote Audio did not finish starting within ${timeoutMs / 1000} seconds and was stopped.\n`,
+    );
+    return 1;
+  }
+  await say(
+    process.stderr,
+    `audioremote: Remote Audio ended before it had started (exit code ${outcome.ended}).\n`,
+  );
+  return outcome.ended || 1;
+}
+
 /** Run the native binary and return the exit code this process should use. */
-export function main(argv = process.argv.slice(2)) {
+export async function main(argv = process.argv.slice(2)) {
   let binary;
   try {
     binary = resolveBinary(platformKey());
@@ -76,11 +178,14 @@ export function main(argv = process.argv.slice(2)) {
     return 2;
   }
 
-  // No `windowsHide`: it starts the child with SW_HIDE, and the native exe is
-  // a GUI-subsystem program whose first window is the one that matters — the
-  // welcome dialog, the "already running" notice, or the console `setup` opens
-  // for its questions. Hidden, those waited on input nobody could see. stdio is
-  // inherited, so no extra console window appears for the printing commands.
+  // No `windowsHide`, here or for the resident app: it starts the child with
+  // SW_HIDE, and the native exe is a GUI-subsystem program whose first window
+  // is the one that matters — the welcome dialog, the "already running" notice,
+  // or the console `setup` opens for its questions. Hidden, those waited on
+  // input nobody could see. stdio is inherited below, so no extra console
+  // window appears for the printing commands.
+  if (startsResidentApp(argv)) return launchResident(binary, argv);
+
   const result = spawnSync(binary, argv, { stdio: "inherit" });
   if (result.error) {
     process.stderr.write(
@@ -110,5 +215,5 @@ function invokedDirectly() {
   }
 }
 if (invokedDirectly()) {
-  process.exit(main());
+  process.exit(await main());
 }

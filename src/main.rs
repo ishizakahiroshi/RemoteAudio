@@ -23,6 +23,8 @@ mod history;
 #[cfg(windows)]
 mod lang;
 #[cfg(windows)]
+mod launcher;
+#[cfg(windows)]
 mod net;
 #[cfg(windows)]
 mod server;
@@ -500,18 +502,28 @@ fn run_serve(no_open: bool) {
 
     let config_path = config::default_config_path();
     let history_path = history::default_history_path();
+    let shown_path = config_path.display().to_string();
+
+    // The line on stderr is for whoever runs `serve` in a terminal. Under the
+    // supervisor nobody reads it, so the reason also goes to the parent.
+    let give_up = |reason: String| -> ! {
+        if supervisor::is_supervised() {
+            supervisor::tell_parent_start_failed(&reason);
+        }
+        std::process::exit(1)
+    };
 
     let (cfg, generated) = match config::load_or_init(&config_path) {
         Ok(v) => v,
         Err(e) => {
-            eprintln!(
-                "[fatal] cannot load config at {}: {}",
-                config_path.display(),
-                e
-            );
-            std::process::exit(1);
+            eprintln!("[fatal] cannot load config at {shown_path}: {e}");
+            give_up(lang::Strings::load("auto").format(
+                "tray.cannotStart.configBody",
+                &[("path", &shown_path), ("detail", &e.to_string())],
+            ));
         }
     };
+    let strings = lang::Strings::load(&cfg.tray.ui_language);
 
     let (history_state, history_error) = history::load_or_keep(&history_path);
     if let Some(e) = history_error {
@@ -529,11 +541,11 @@ fn run_serve(no_open: bool) {
     let addr = match cfg.socket_addr() {
         Ok(addr) => addr,
         Err(reason) => {
-            eprintln!(
-                "[fatal] invalid [server] settings in {}: {reason}",
-                config_path.display()
-            );
-            std::process::exit(1);
+            eprintln!("[fatal] invalid [server] settings in {shown_path}: {reason}");
+            give_up(strings.format(
+                "launch.badServerSettings",
+                &[("path", &shown_path), ("detail", &reason)],
+            ));
         }
     };
 
@@ -580,44 +592,106 @@ fn run_serve(no_open: bool) {
         Ok(rt) => rt,
         Err(e) => {
             eprintln!("[fatal] tokio runtime: {e}");
-            std::process::exit(1);
+            give_up(strings.format(
+                "tray.cannotStart.otherBody",
+                &[("path", &shown_path), ("detail", &e.to_string())],
+            ));
         }
     };
 
     if let Err(e) = rt.block_on(server::serve(state, addr)) {
         eprintln!("[fatal] server: {e}");
-        std::process::exit(1);
+        give_up(launcher::listen_failure(&strings, &e, addr, &shown_path));
     }
+}
+
+/// How long the first server gets to open its port before a launcher is told
+/// the start failed. It takes a fraction of a second; the rest is for a PC that
+/// is busy, or a virus scanner reading a newly installed exe.
+#[cfg(windows)]
+const FIRST_START_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// The reason to give for a first start that did not work, or `None` when it
+/// did. `answer` is what waiting for it brought.
+#[cfg(windows)]
+fn first_start_problem(
+    strings: &lang::Strings,
+    config_path: &str,
+    answer: Result<supervisor::FirstStart, std::sync::mpsc::RecvTimeoutError>,
+) -> Option<String> {
+    use std::sync::mpsc::RecvTimeoutError;
+    use supervisor::FirstStart;
+
+    let detail = match answer {
+        Ok(FirstStart::Listening) => return None,
+        Ok(FirstStart::Refused(reason)) => return Some(reason),
+        Ok(FirstStart::Failed(detail)) => detail,
+        Err(RecvTimeoutError::Timeout) => format!(
+            "the server had not opened its port after {} seconds",
+            FIRST_START_TIMEOUT.as_secs()
+        ),
+        Err(RecvTimeoutError::Disconnected) => "the server could not be watched".to_string(),
+    };
+    Some(strings.format(
+        "tray.cannotStart.otherBody",
+        &[("path", config_path), ("detail", &detail)],
+    ))
+}
+
+/// Say why the resident app is not starting, and end it. In a window, because
+/// the launch usually has no terminal; and in the terminal, when one is waiting.
+#[cfg(windows)]
+fn cannot_start(
+    launcher: Option<launcher::Launcher>,
+    strings: &lang::Strings,
+    body_key: &str,
+    config_path: &str,
+    detail: &str,
+) -> ! {
+    if let Some(launcher) = launcher {
+        let args = [("path", config_path), ("detail", detail)];
+        launcher.failed(strings, &strings.format(body_key, &args));
+    }
+    welcome::cannot_start(strings, body_key, config_path, detail);
+    std::process::exit(1);
 }
 
 /// Run the resident supervisor: one `serve --no-open` child, restarted on a
 /// bounded backoff. This is what the logon entry points at from v0.2 on.
 #[cfg(windows)]
 fn run_supervise() {
-    // Before anything else, and before the tray icon exists. Only one process
-    // can bind the port, so a second supervisor's child dies on every attempt
-    // until the restart budget runs out — leaving a dead notification-area icon
-    // beside the working one and no clue why.
+    // First of all: it takes over stdout, which must not be printed to before.
+    let launcher = launcher::Launcher::take();
+
     let config_path = config::default_config_path();
+    let shown_path = config_path.display().to_string();
     let cfg = match config::load_or_init(&config_path) {
         Ok((cfg, _)) => cfg,
         Err(e) => {
             eprintln!("[fatal] cannot load config: {e}");
-            // The resident launch has no console: say it where it can be seen.
-            welcome::cannot_start(
+            cannot_start(
+                launcher,
                 &lang::Strings::load("auto"),
                 "tray.cannotStart.configBody",
-                &config_path.display().to_string(),
+                &shown_path,
                 &e.to_string(),
             );
-            std::process::exit(1);
         }
     };
+    let strings = lang::Strings::load(&cfg.tray.ui_language);
+    let host_url = net::build_host_url(&cfg);
 
+    // Before the tray icon exists. Only one process can bind the port, so a
+    // second supervisor's child dies on every attempt until the restart budget
+    // runs out — leaving a dead notification-area icon beside the working one
+    // and no clue why.
     let _instance = match supervisor::acquire_instance_lock() {
         Some(lock) => lock,
         None => {
-            welcome::already_running(&lang::Strings::load(&cfg.tray.ui_language));
+            if let Some(launcher) = launcher {
+                launcher.already_running(&strings, &host_url);
+            }
+            welcome::already_running(&strings);
             return;
         }
     };
@@ -632,20 +706,36 @@ fn run_supervise() {
         }
     }
 
-    let (handle, joiner) = match supervisor::start(cfg.tray.auto_restart) {
+    let (handle, first_start, joiner) = match supervisor::start(cfg.tray.auto_restart) {
         Ok(v) => v,
         Err(e) => {
             eprintln!("[fatal] cannot start the supervisor: {e}");
-            welcome::cannot_start(
-                &lang::Strings::load(&cfg.tray.ui_language),
+            cannot_start(
+                launcher,
+                &strings,
                 "tray.cannotStart.otherBody",
-                &config_path.display().to_string(),
+                &shown_path,
                 &e.to_string(),
             );
-            std::process::exit(1);
         }
     };
     supervisor::install_console_ctrl_handler();
+
+    // Somebody is looking at a terminal, waiting to hear whether this worked.
+    // A start that did not is over right here, before there is an icon: the
+    // command they typed has failed, and one that failed leaves nothing behind
+    // that keeps trying. Started any other way (sign-in, a double-click), the
+    // app stays and retries, and its icon shows the state.
+    if let Some(launcher) = launcher {
+        let answer = first_start.recv_timeout(FIRST_START_TIMEOUT);
+        if let Some(problem) = first_start_problem(&strings, &shown_path, answer) {
+            handle.send(supervisor::Request::Quit);
+            let _ = joiner.join();
+            launcher.failed(&strings, &problem);
+            std::process::exit(1);
+        }
+        launcher.started(&strings, &host_url, started_with_npx());
+    }
     println!("RemoteAudio supervisor running. Ctrl+C stops it and the server together.");
 
     // The tray owns the main thread from here: Windows delivers its messages
@@ -661,6 +751,14 @@ fn run_supervise() {
     // `handle` stays in scope for the whole join: dropping the last handle is
     // the monitor's signal that nobody can send it requests any more.
     let _ = joiner.join();
+}
+
+/// Whether this copy lives where npx keeps what it runs.
+#[cfg(windows)]
+fn started_with_npx() -> bool {
+    std::env::current_exe().is_ok_and(|exe| {
+        autostart::throwaway_location(&exe) == Some(autostart::Throwaway::NpxCache)
+    })
 }
 
 #[cfg(windows)]
@@ -1517,6 +1615,33 @@ mod tests {
         // on the tray, and the tray never borrows a console.
         assert_eq!(DEFAULT_COMMAND, "supervise");
         assert!(!prints_to_a_terminal(DEFAULT_COMMAND));
+    }
+
+    #[test]
+    fn only_an_open_port_counts_as_started() {
+        use super::first_start_problem;
+        use crate::supervisor::FirstStart;
+        use std::sync::mpsc::RecvTimeoutError;
+
+        let strings = crate::lang::Strings::load("en");
+        let problem = |answer| first_start_problem(&strings, r"X:\config.toml", answer);
+
+        assert_eq!(problem(Ok(FirstStart::Listening)), None);
+        // The server's own words are passed on as they are.
+        let reason = "Port 17650 is in use by another program.";
+        assert_eq!(
+            problem(Ok(FirstStart::Refused(reason.to_string()))).as_deref(),
+            Some(reason)
+        );
+        for (answer, detail) in [
+            (Ok(FirstStart::Failed("it ended".to_string())), "it ended"),
+            (Err(RecvTimeoutError::Timeout), "30 seconds"),
+            (Err(RecvTimeoutError::Disconnected), "could not be watched"),
+        ] {
+            let text = problem(answer).expect(detail);
+            assert!(text.contains(detail), "{text}");
+            assert!(text.contains(r"X:\config.toml"), "{text}");
+        }
     }
 
     #[test]

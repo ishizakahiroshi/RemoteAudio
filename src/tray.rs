@@ -347,11 +347,14 @@ impl Tray {
             return "tray.setup.failedBody";
         };
         let packaged = crate::autostart::packaged();
-        // Started out of a zip (or anything else under %TEMP%): a logon entry
-        // and a program-scoped firewall rule naming this path would both stop
-        // working once the folder is cleaned up. Say so instead of writing them.
-        if !packaged && crate::autostart::in_temp_dir(&exe) {
-            return "tray.setup.tempBody";
+        // Started out of a zip (or anything else under %TEMP%), or with npx: a
+        // logon entry and a program-scoped firewall rule naming this path would
+        // both stop working once the folder is cleaned up. Say so instead of
+        // writing them.
+        if !packaged {
+            if let Some(place) = crate::autostart::throwaway_location(&exe) {
+                return place.setup_key();
+            }
         }
 
         // The Store build has neither half to do: `windows.startupTask` and

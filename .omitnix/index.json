@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "generated": {
-    "commit": "baf57c8d80a669000e435851d731493c0994a3df",
+    "commit": "87de28bdc795c469d6da8b10819fd34990a4c3ad",
     "dirty": true,
     "tool": "omitnix 0.1.4",
     "partial": false,
@@ -138,8 +138,8 @@
     "discovery_note": ""
   },
   "coverage": {
-    "discovered": 79,
-    "analyzed": 35,
+    "discovered": 81,
+    "analyzed": 37,
     "unresolved": 1,
     "unknown": 0,
     "unclaimed": 43,
@@ -1071,6 +1071,35 @@
       "unresolved": []
     },
     {
+      "path": "src/launcher.rs",
+      "adapter": "rust",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "value",
+          "value": "Answering the npm launcher that started this process."
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "out_of_scope"
+        }
+      },
+      "unresolved": []
+    },
+    {
       "path": "src/main.rs",
       "adapter": "rust",
       "status": "analyzed",
@@ -1359,6 +1388,35 @@
         "screen_to_api": {
           "state": "none_observed",
           "value": []
+        }
+      },
+      "unresolved": []
+    },
+    {
+      "path": "tests/supervised_start.rs",
+      "adapter": "rust",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "value",
+          "value": "What a supervised server tells its parent about its start, checked on the"
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "out_of_scope"
         }
       },
       "unresolved": []

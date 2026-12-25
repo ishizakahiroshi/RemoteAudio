@@ -67,10 +67,60 @@ fn path_is_under(path: &Path, dir: &Path) -> bool {
     lower(path).starts_with(lower(dir))
 }
 
-/// The message `install` fails with for an executable under the temp folder.
-pub const TEMP_LOCATION_MESSAGE: &str =
-    "RemoteAudio.exe is running from a temporary folder (for example straight out of a zip). \
-     Move it to a folder you keep, start it from there, and register autostart again";
+/// Whether `exe` is a copy npx fetched: npm keeps those in
+/// `<npm cache>\_npx\<hash>\node_modules\…` and may delete them at any time, so
+/// the same goes for it as for the temp folder.
+pub fn in_npx_cache(exe: &Path) -> bool {
+    let mut folders = exe.components().map(|c| c.as_os_str());
+    folders.any(|name| name.eq_ignore_ascii_case("_npx"))
+        && folders.any(|name| name.eq_ignore_ascii_case("node_modules"))
+}
+
+/// A place the executable will not stay in, so nothing that outlives this run
+/// may name it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Throwaway {
+    TempFolder,
+    NpxCache,
+}
+
+impl Throwaway {
+    /// What `install` answers with: why not, and what to do instead.
+    fn message(self) -> &'static str {
+        match self {
+            Self::TempFolder => {
+                "RemoteAudio.exe is running from a temporary folder (for example straight out of \
+                 a zip). Move it to a folder you keep, start it from there, and register \
+                 autostart again"
+            }
+            Self::NpxCache => {
+                "Remote Audio was started with npx, which keeps it in a temporary place. Install \
+                 it with `npm i -g audioremote`, then run `audioremote --install-autostart`"
+            }
+        }
+    }
+
+    /// Language key of the same thing, for the one-click setup.
+    pub fn setup_key(self) -> &'static str {
+        match self {
+            Self::TempFolder => "tray.setup.tempBody",
+            Self::NpxCache => "tray.setup.npxBody",
+        }
+    }
+}
+
+/// The throwaway place `exe` is in, if it is in one.
+pub fn throwaway_location(exe: &Path) -> Option<Throwaway> {
+    // npx first: its cache can itself be under the temp folder, and "move the
+    // exe" is the wrong advice there.
+    if in_npx_cache(exe) {
+        Some(Throwaway::NpxCache)
+    } else if in_temp_dir(exe) {
+        Some(Throwaway::TempFolder)
+    } else {
+        None
+    }
+}
 
 /// Whether this process was started from an MSIX package (the Store build).
 ///
@@ -169,11 +219,8 @@ pub fn install(exe: &Path) -> io::Result<Installed> {
             "current executable path is not absolute",
         ));
     }
-    if in_temp_dir(exe) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            TEMP_LOCATION_MESSAGE,
-        ));
+    if let Some(place) = throwaway_location(exe) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, place.message()));
     }
 
     let value = command_value(exe);
@@ -240,7 +287,7 @@ pub fn migrate_stale_run_value(exe: &Path) -> io::Result<bool> {
     use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
     use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_SZ};
 
-    if packaged() || in_temp_dir(exe) {
+    if packaged() || throwaway_location(exe).is_some() {
         return Ok(false);
     }
     let mut buf = vec![0u16; 2048];
@@ -648,6 +695,42 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         assert!(detected);
         assert!(!super::in_temp_dir(&std::env::current_dir().expect("cwd")));
+    }
+
+    #[test]
+    fn a_copy_npx_fetched_is_recognised() {
+        use super::{throwaway_location, Throwaway};
+        let package = r"node_modules\@ishizakahiroshi\audioremote-win32-x64\bin\RemoteAudio.exe";
+        for cache in [
+            r"X:\Profile\AppData\Local\npm-cache\_npx\0123456789abcdef",
+            // `npm config set cache` moves it; `_npx` stays.
+            r"Y:\caches\NPM\_NPX\0123456789abcdef",
+        ] {
+            let exe = Path::new(cache).join(package);
+            assert_eq!(
+                throwaway_location(&exe),
+                Some(Throwaway::NpxCache),
+                "{exe:?}"
+            );
+        }
+        for kept in [r"X:\Profile\AppData\Roaming\npm", r"X:\my_npx\app"] {
+            let exe = Path::new(kept).join(package);
+            assert_eq!(throwaway_location(&exe), None, "{exe:?}");
+        }
+    }
+
+    #[test]
+    fn autostart_is_refused_for_an_npx_copy_and_says_what_to_do() {
+        // Refused before the registry is touched, so this is safe to run.
+        let exe = Path::new(
+            r"X:\npm-cache\_npx\0123\node_modules\@ishizakahiroshi\audioremote-win32-x64\bin\RemoteAudio.exe",
+        );
+        assert!(super::throwaway_location(exe).is_some(), "not recognised");
+        let error = super::install(exe).err().expect("autostart was registered");
+        assert!(
+            error.to_string().contains("npm i -g audioremote"),
+            "{error}"
+        );
     }
 
     #[test]
