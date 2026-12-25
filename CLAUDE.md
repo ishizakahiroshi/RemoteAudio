@@ -35,8 +35,8 @@ Windows 11 ホスト（ホスト）の**既定音声出力デバイス**を、�
 | MSRV | `rust-version = "1.85"`（lock 済み依存の実効下限。`validate.yml` の MSRV job で固定検証） |
 | 配布（主） | npm レジストリ（Rust exe を optionalDependencies でプラットフォーム別に同梱） |
 | 配布（副） | crates.io（`cargo install audioremote`）／ GitHub Releases（exe + SHA256SUMS・未署名） |
-| 配布（v0.2 で追加） | winget（`ishizakahiroshi.RemoteAudio`）。GitHub Releases の zip を指すだけで、ビルド経路は増やさない。マニフェスト原本は `packaging/winget/` |
-| 配布（v0.2 で追加） | Microsoft Store（表示名 `Remote Audio`、Product ID `9PC6L3B67FV9`、MSIX identity `ishizakahiroshi.RemoteAudio`。ホスト exe の MSIX、Store が再署名するので証明書不要。初回提出待ち） |
+| 配布（準備中・まだ公開していない） | winget（`ishizakahiroshi.RemoteAudio`）。GitHub Releases の zip を指すだけで、ビルド経路は増やさない。マニフェスト原本は `packaging/winget/` |
+| 配布（準備中・まだ公開していない） | Microsoft Store（表示名 `Remote Audio`、Product ID `9PC6L3B67FV9`、MSIX identity `ishizakahiroshi.RemoteAudio`。ホスト exe の MSIX、Store が再署名するので証明書不要） |
 
 ## ディレクトリ構成
 
@@ -48,7 +48,8 @@ Windows 11 ホスト（ホスト）の**既定音声出力デバイス**を、�
 - `src/launcher.rs` — 上の報告の送り側。最初のサーバーの成否は、子の `serve` が stdout の印で `src/supervisor.rs` へ伝える（`tests/supervised_start.rs` が実物の exe で確かめる）。**報告の後は stdout を読む相手がいない**ので、パイプは起動時に取り上げてある
 - `src/clipboard.rs` — 共有 URL のコピー。クリップボードの履歴と端末間の同期から外す印を、本文より先に置く。**印を置けないときはコピーごと失敗させる**。Web UI のコピーボタンでは同じ印を付けられない（画面と README にそう書いてある）
 - `web/` — 埋め込む Web UI。`test/web-token.test.mjs` が `app.js` を擬似 DOM で動かして確かめる（`npm test`）
-- `Cargo.toml` — パッケージ定義（`name = "audioremote"` / `version = "0.1.0"`。crates.io には予約用 `0.0.0` と本リリース `0.1.0` が併存）
+- `Cargo.toml` — パッケージ定義（`name = "audioremote"`。crates.io には予約用の `0.0.0` も残っている）。版は `package.json`・`npm/platforms/win32-x64/package.json`・`Cargo.lock` とそろえて上げる（食い違うと `release.yml` の preflight で止まる）
+- `CHANGELOG.md` — 使う人向けの変更。`release.yml` が、タグの版の節をそのまま GitHub Release の本文に使う（節が無い版は preflight で止まる）
 - `docs/local/` — plan / recap / bugfix / pending（**gitignore・非公開**。"local" の名のとおり追跡しない。公開したい開発ドキュメントは `docs/` 直下へ置く）
   - `archive/v0.1.x/` — **v0.1 系（0.1.0 以降）のリリースサイクル全記録**をまとめる箱（release md / 実装計画 / 監査 2 件 / bugfix 3 件）。patch リリースの記録も同じ箱へ入れる
 - `packaging/` — 配布用の原本。`audioremote.manifest`（exe に埋め込む Win32 マニフェスト。**欠けると exe が起動しない**）／ `winget/` ／ `msix/`。`packaging/scoop/` は公開対象外の学習・参照用原本で、提出経路には含めない
@@ -82,7 +83,7 @@ Windows 11 ホスト（ホスト）の**既定音声出力デバイス**を、�
 
 このリポジトリ固有:
 
-- **v0.1 は 2026-07-31 に v0.1.0 としてリリース済み**（npm / crates.io / GitHub Releases の 3 チャネル）。当時の実装計画と全記録は `docs/local/archive/v0.1.x/`。**次の作業単位は `docs/local/archive/plan_audioremote-v0.2-resident-ux.md`**（親 1 枚 + 子 4 枚・作業ブランチは `develop`）。版をまたぐ方針の正典は引き続き `docs/local/archive/plan_audioremote-roadmap.md`
+- **リリース済みの版**: v0.1.0（2026-07-31）、v0.2.0（2026-12-26）。どちらも npm / crates.io / GitHub Releases の 3 チャネル。v0.1 の実装計画と全記録は `docs/local/archive/v0.1.x/`、v0.2 の計画は `docs/local/archive/plan_audioremote-v0.2-resident-ux.md`。版をまたぐ方針の正典は引き続き `docs/local/archive/plan_audioremote-roadmap.md`
 - **音声デバイス切替は必ず Windows のデバイス ID で行う**（表示名は再接続等で変わりうる）
 - **切替 API は 3 役割（Console/Multimedia/Communications）まとめて変更する**（個別切替は v0.1 スコープ外）。`IPolicyConfig` は 1 役割ずつ設定するため、**切替後に 3 役割を再列挙して照合し、分裂していれば 409 を返す**。並行切替は `AudioGate` で直列化する（新しい音声操作を追加する時も必ず gate 経由にする）
 - **loopback は token をバイパスするため、状態変更 API には same-origin 検証（`Sec-Fetch-Site` / `Origin`）が必須**。これを外すと任意の Web ページからホストの出力先を切り替えられる（CSRF）

@@ -1,4 +1,4 @@
-// Remote Audio v0.1 built-in Web UI.
+// Remote Audio built-in Web UI.
 // Vanilla JS, no framework. Poll every POLL_MS.
 // i18n: language packs live under /lang/<code>.json. Adding a new language
 // means dropping a new JSON with a `_lang: { code, name }` block; the server

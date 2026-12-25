@@ -44,7 +44,7 @@ Web UI 側は**フレームワーク非依存**（vanilla JS + HTML + CSS）。n
 
 **運用モデル**: ホストで exe をダブルクリック → トレイに常駐し、ようこそ画面から初期設定・共有 URL コピー・デスクトップショートカット作成を選ぶ → ゲスト側の Chrome に共有 URL を貼るだけで即使える。接続用トークンを含む URL は明示操作でだけ渡す。config は `%APPDATA%\audioremote\config.toml` に自動生成、`audioremote setup` の対話ウィザードで LAN 開放・トークン再発行・並び順（state / name / recent）・自動復帰を切替できる。
 
-**Remote Audio v0.1.0 リリース済み**（2026-07-31・npm / crates.io / GitHub Releases の 3 チャネル）。Rust 学習を兼ねた個人 OSS。続く v0.2 では、ホスト側のタスクトレイ常駐と autostart 完成版、共有 URL の明示的な配布導線、winget / Microsoft Store への配布拡張を進めている。Microsoft Store の表示名は予約済みで、初回提出は準備中。アプリ別音量は v0.3 以降へ保留し、Scoop は公開対象にしない。ゲスト側は今後もブラウザだけで完結させる（インストールするものを増やさない）。
+**v0.2.0 を公開中**（2026-12-26・npm / crates.io / GitHub Releases の 3 チャネル）。Rust 学習を兼ねた個人 OSS。v0.2 で、ホスト側のタスクトレイ常駐・サインイン時の自動起動・落ちたときの自動復帰と、共有 URL を明示の操作でだけ渡す形になった。winget と Microsoft Store への配布は準備中。アプリ別音量は v0.3 以降へ保留し、Scoop は公開対象にしない。ゲスト側は今後もブラウザだけで完結させる（インストールするものを増やさない）。
 
 ## en
 
@@ -56,4 +56,4 @@ The Web UI has **zero framework dependencies** (vanilla JS + HTML + CSS). No npm
 
 **Operating model**: double-click the exe on the host → it stays in the tray and the welcome window offers setup, share-URL copy and a desktop shortcut → paste the explicitly shared URL into the guest's Chrome to sign in and switch. The connection token is only handed out after an explicit action. Config is auto-generated at `%APPDATA%\audioremote\config.toml`; `audioremote setup` gives you an interactive wizard to toggle LAN mode, reissue the token, choose device sort order (state / name / recent), and enable or disable automatic recovery.
 
-v0.1.0 shipped on 2026-07-31 across three channels: npm, crates.io, and GitHub Releases. It's a personal OSS project doubling as a Rust learning exercise. v0.2 adds the host-side tray resident, full autostart and explicit share-URL handoff, with winget / Microsoft Store publication in progress. Per-app volume is deferred to v0.3+ and Scoop is not part of the supported distribution; guests will keep needing nothing but a browser — shipping a native guest client is a deliberate non-goal.
+v0.2.0 shipped on 2026-12-26 across three channels: npm, crates.io, and GitHub Releases. It's a personal OSS project doubling as a Rust learning exercise. v0.2 added the host-side tray resident, start at sign-in, recovery after a crash and explicit share-URL handoff; winget and the Microsoft Store are in preparation. Per-app volume is deferred to v0.3+ and Scoop is not part of the supported distribution; guests will keep needing nothing but a browser — shipping a native guest client is a deliberate non-goal.

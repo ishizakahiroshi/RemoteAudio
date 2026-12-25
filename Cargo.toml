@@ -1,6 +1,6 @@
 [package]
 name = "audioremote"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 # Effective floor of the locked dependency graph, not an aspiration: rust-embed
 # 8.12 needs 1.80, cargo_metadata 0.19 needs 1.78, and the toml 1.1 / sha2 0.11

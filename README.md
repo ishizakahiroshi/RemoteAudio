@@ -4,10 +4,9 @@ Switch your **Windows 11 host's default audio output device** from any browser o
 No more walking back to the host to change the output from Nest Hub Max to wired earphones
 during a meeting — do it from a Hyper-V guest, WSL2, your phone, or another PC.
 
-> Status: **v0.1.0 released** (2026-07-31) on npm, crates.io and GitHub Releases.
-> The v0.2 resident UX is being prepared on `develop`; the Microsoft Store name
-> **Remote Audio** is reserved (Product ID `9PC6L3B67FV9`) and its first submission
-> is pending. Scoop is intentionally not a supported v0.2 channel.
+> Status: **v0.2.0** (2026-12-26) on npm, crates.io and GitHub Releases. What changed, and what to
+> do when you update from v0.1.0, is in the
+> [changelog](https://github.com/ishizakahiroshi/RemoteAudio/blob/main/CHANGELOG.md).
 
 ---
 
@@ -57,20 +56,18 @@ the published `SHA256SUMS.txt`, and run the extracted `RemoteAudio.exe`.
 The package and crate namespace remains `audioremote` for compatibility; the
 native executable distributed by v0.2 and later is `RemoteAudio.exe`.
 
-**winget** (v0.2; available after the first manifest submission):
+**winget** (not available yet; this will be the command once the package has been accepted there):
 
 ```powershell
 winget install ishizakahiroshi.RemoteAudio
 ```
 
-**Microsoft Store**: **Remote Audio** is reserved and the MSIX identity is now
-`ishizakahiroshi.RemoteAudio`. The first submission is still pending. The Store
-edition will be installed and updated by Microsoft, carries Microsoft's signature,
-and targets Windows 11 (build 22000 or later); it is not a portable download.
+**Microsoft Store**: not available yet. The Store edition will be installed and
+updated by Microsoft, carry Microsoft's signature, and target Windows 11 (build
+22000 or later).
 
-**Scoop** is not a supported v0.2 install path. The manifest under
-`packaging/scoop/` is retained as a learning/reference artifact; use the Store or
-winget for supported package-manager installs.
+**Scoop** is not a supported install path. The manifest under `packaging/scoop/`
+is kept for reference only.
 
 **crates.io** (builds from source, needs Rust 1.85+):
 
@@ -78,11 +75,10 @@ winget for supported package-manager installs.
 cargo install audioremote
 ```
 
-npm, GitHub Releases and crates.io have been live since v0.1.0. The winget manifest is prepared
-for v0.2, but its first external publication is still pending. Once available, the supported
-package-manager path will unpack the same zip attached to the GitHub release and check it against
-the same `SHA256SUMS.txt`, so there is no separate build to distrust. The binary is **unsigned**
-— see Security posture for the warning and verification details.
+npm and GitHub Releases carry the same executable: the npm package is filled from the zip attached
+to the GitHub release after checking it against `SHA256SUMS.txt`, so there is no separate build to
+distrust. winget will use that zip too. The binary is **unsigned** — see Security posture for the
+warning and verification details.
 
 ## Getting started, end to end
 
@@ -269,8 +265,9 @@ working as soon as that folder is cleaned up. The command says what to do instea
 - **v0.1** — Host server + HTTP API + built-in Web UI, including device switching,
   master volume/mute, and minimal per-user autostart (released 2026-07-31).
 - **v0.2** — Host-side resident UX: tray icon, no console window, full autostart
-  (firewall rule, restart and crash recovery), remote restart, plus winget /
-  Microsoft Store distribution. **Nothing new to install on the guest.**
+  (firewall rule, restart and crash recovery) and remote restart (released
+  2026-12-26). **Nothing new to install on the guest.**
+- **Next** — winget and Microsoft Store distribution.
 - **v0.3+** — Automatic HTTPS provisioning, and a PWA entry point on top of it
   (a PWA needs a secure context, which plain `http://` on a LAN address is not).
   Per-app volume (the Windows volume mixer, from the guest) also sits here: it
@@ -350,7 +347,7 @@ Device usage history (for `device_sort = "recent"`) is stored separately in `%AP
 
 ### Plain HTTP, and what that costs
 
-v0.1 speaks **HTTP, not HTTPS**. On a LAN segment you control that is a
+Remote Audio speaks **HTTP, not HTTPS**. On a LAN segment you control that is a
 considered trade, not an oversight — but be clear about it: the bearer token
 travels in a header in the clear, so anyone able to sniff the segment (an
 untrusted Wi-Fi AP, an ARP-spoofing device) can capture and replay it until you
@@ -422,6 +419,7 @@ audioremote/
 ├── packaging/                  winget / MSIX / Scoop sources and the exe manifest
 ├── assets/                     icon source and MSIX logos
 ├── Cargo.toml                  package definition
+├── CHANGELOG.md                what changed in each version
 ├── CLAUDE.md / AGENTS.md       AI entry points
 ├── LICENSE                     MIT
 ├── scripts/                    secrets-scan + hook installer
