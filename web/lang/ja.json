@@ -25,6 +25,8 @@
 
   "share.title": "他のマシンから開く",
   "share.hint": "この URL をゲスト Win11 / スマホ / VM のブラウザで開くと、そのままログイン済みで使えます。",
+  "share.historyNote": "このボタンでコピーした URL は、Windows のクリップボード履歴（Win+V）に残り、同期を使っているとほかの端末にも届くことがあります。",
+  "share.historyNoteTray": "残したくないときは、時計の左にある Remote Audio のアイコンを右クリックし、「{item}」を使ってください。",
   "share.copy": "コピー",
   "share.copied": "コピー済み",
   "share.copyFailed": "コピー失敗",
@@ -178,7 +180,7 @@
   "tray.shortcut.noShareBody": "共有 URL を作れないため、ショートカットを作成できません。LAN 公開が無効か、使えるトークンがありません。",
 
   "tray.share.title": "共有 URL",
-  "tray.share.copiedBody": "接続用トークンを含む共有 URL をクリップボードにコピーしました。別のマシンのブラウザに貼り付けてください。",
+  "tray.share.copiedBody": "接続用トークンを含む共有 URL をクリップボードにコピーしました。別のマシンのブラウザに貼り付けてください。\n\nトークンが残らないように、Windows のクリップボード履歴（Win+V）と、ほかの端末との同期には入れていません。",
   "tray.share.copyFailedBody": "共有 URL をクリップボードにコピーできませんでした。別のアプリがクリップボードを使用中の可能性があります。",
   "tray.share.noShareBody": "共有 URL を作れません。LAN 公開が無効か、使えるトークンがありません。"
 }

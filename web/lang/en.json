@@ -25,6 +25,8 @@
 
   "share.title": "Open on another machine",
   "share.hint": "Opening this URL on a guest Win11 / phone / VM browser signs you in automatically.",
+  "share.historyNote": "A URL copied with this button can stay in the Windows clipboard history (Win+V) and, with clipboard sync on, reach your other devices.",
+  "share.historyNoteTray": "To avoid that, right-click the Remote Audio icon next to the clock and use \"{item}\".",
   "share.copy": "Copy",
   "share.copied": "Copied",
   "share.copyFailed": "Copy failed",
@@ -178,7 +180,7 @@
   "tray.shortcut.noShareBody": "There is no share URL to save, so the shortcut could not be created. LAN access may be off, or there may be no usable token.",
 
   "tray.share.title": "Share URL",
-  "tray.share.copiedBody": "The share URL, including its connection token, is on the clipboard. Paste it into the browser on your other machine.",
+  "tray.share.copiedBody": "The share URL, including its connection token, is on the clipboard. Paste it into the browser on your other machine.\n\nSo that the token does not stay behind, the copy is kept out of the Windows clipboard history (Win+V) and is not synchronized to your other devices.",
   "tray.share.copyFailedBody": "The share URL could not be copied. Another application may be using the clipboard.",
   "tray.share.noShareBody": "There is no share URL yet. LAN access may be off, or there may be no usable token."
 }

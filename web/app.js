@@ -802,7 +802,7 @@ function renderMain() {
     t("meta.line", { bind: s.bind, port: s.port, sort: sortName }),
   );
 
-  const share = renderSharePanel(s.share_urls || []);
+  const share = renderSharePanel(s.share_urls || [], s.supervised);
   const volume = renderVolumePanel();
 
   // A paired Bluetooth speaker that is not connected stays in the main list:
@@ -878,7 +878,7 @@ function renderVolumePanel() {
   );
 }
 
-function renderSharePanel(entries) {
+function renderSharePanel(entries, supervised) {
   const isLoopback = /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:|\/|$)/.test(location.origin);
   if (!isLoopback) return document.createDocumentFragment();
   if (!entries.length) return document.createDocumentFragment();
@@ -931,6 +931,12 @@ function renderSharePanel(entries) {
 
     wrap.append(row, label);
   });
+  // The app's own icon marks what it copies so that Windows keeps it out of the
+  // clipboard history. A web page has no way to do that, so the page says so.
+  // Without a supervisor there is no icon to point at.
+  wrap.append(h("div", { class: "share-meta share-note" },
+    t("share.historyNote") + (supervised ? " " + t("share.historyNoteTray", { item: t("tray.menu.copyShare") }) : ""),
+  ));
   return wrap;
 }
 

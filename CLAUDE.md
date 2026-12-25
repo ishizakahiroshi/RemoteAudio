@@ -45,6 +45,7 @@ Windows 11 ホスト（ホスト）の**既定音声出力デバイス**を、�
 - `src/auth.rs` — 稼働中の token 集合（config.toml 変更を mtime 監視で再読込）
 - `src/audio/` — Core Audio ラッパー。`GetId` の `PWSTR` は `CoTaskString` で必ず `CoTaskMemFree`
 - `bin/audioremote.js` / `test/launcher.test.mjs` — npm ランチャーとその node:test
+- `src/clipboard.rs` — 共有 URL のコピー。クリップボードの履歴と端末間の同期から外す印を、本文より先に置く。**印を置けないときはコピーごと失敗させる**。Web UI のコピーボタンでは同じ印を付けられない（画面と README にそう書いてある）
 - `web/` — 埋め込む Web UI。`test/web-token.test.mjs` が `app.js` を擬似 DOM で動かして確かめる（`npm test`）
 - `Cargo.toml` — パッケージ定義（`name = "audioremote"` / `version = "0.1.0"`。crates.io には予約用 `0.0.0` と本リリース `0.1.0` が併存）
 - `docs/local/` — plan / recap / bugfix / pending（**gitignore・非公開**。"local" の名のとおり追跡しない。公開したい開発ドキュメントは `docs/` 直下へ置く）

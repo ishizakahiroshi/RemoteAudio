@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "generated": {
-    "commit": "bf9263270995dc0b165ad30fc36458d6cc2997c4",
+    "commit": "baf57c8d80a669000e435851d731493c0994a3df",
     "dirty": true,
     "tool": "omitnix 0.1.4",
     "partial": false,
@@ -138,8 +138,8 @@
     "discovery_note": ""
   },
   "coverage": {
-    "discovered": 78,
-    "analyzed": 34,
+    "discovered": 79,
+    "analyzed": 35,
     "unresolved": 1,
     "unknown": 0,
     "unclaimed": 43,
@@ -933,6 +933,35 @@
         "summary": {
           "state": "value",
           "value": "A short-lived arrow that points at the app's own notification-area icon."
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "out_of_scope"
+        }
+      },
+      "unresolved": []
+    },
+    {
+      "path": "src/clipboard.rs",
+      "adapter": "rust",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "value",
+          "value": "Put a share URL on the clipboard without it staying behind there."
         },
         "authentication": {
           "state": "not_configured"

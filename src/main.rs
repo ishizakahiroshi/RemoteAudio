@@ -15,6 +15,8 @@ mod autostart;
 #[cfg(windows)]
 mod callout;
 #[cfg(windows)]
+mod clipboard;
+#[cfg(windows)]
 mod config;
 #[cfg(windows)]
 mod history;
