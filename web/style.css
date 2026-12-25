@@ -61,6 +61,11 @@ body {
 .icon-btn:hover { background: var(--card); }
 
 .meta { color: var(--ink-soft); font-size: 0.82rem; }
+.notice {
+  border: 2px solid var(--bad); border-radius: 12px; background: #fff;
+  color: var(--bad); font-size: 0.88rem; font-weight: 600;
+  padding: 10px 14px; margin: 0 0 14px;
+}
 
 .card {
   background: var(--card); border: 2px solid var(--ink); border-radius: 14px;
@@ -96,6 +101,7 @@ body {
 .show-all:hover { color: var(--ink); border-style: solid; }
 
 .card .info { flex: 1; min-width: 0; }
+.card .info:focus-visible { outline: 3px solid var(--accent); outline-offset: 4px; border-radius: 6px; }
 .card .name { font-weight: 700; font-size: 1rem;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .card .sub { color: var(--ink-soft); font-size: 0.78rem; }
@@ -223,6 +229,8 @@ body {
     max-height: 85vh;
   }
 }
+/* Focused by script when it opens, so the keyboard starts inside it. */
+.sheet:focus { outline: none; }
 .sheet h2 { margin: 0 0 10px; font-size: 1.05rem; }
 .sheet .row {
   padding: 12px 4px; border-top: 1px solid var(--line); display: flex;

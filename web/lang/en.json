@@ -6,8 +6,13 @@
 
   "brand.name": "Remote Audio",
 
-  "tokenEntry.hint": "Paste the token issued by the host's HTTP server.",
+  "tokenEntry.hint": "On the host PC, copy the share URL from Remote Audio's icon next to the clock and open it in this browser. You can also paste that URL, or just the token, here.",
+  "tokenEntry.rejected": "The host did not accept that token. It may have been mistyped or revoked.",
   "tokenEntry.button": "Connect",
+
+  "problem.offline": "The host is not answering. Check that the PC is awake and Remote Audio is running. This page keeps trying.",
+  "problem.error": "The host reported an error: {msg}",
+  "problem.noAnswer": "the host did not answer",
 
   "header.lanExposed": "LAN exposed",
   "header.settingsTitle": "Settings",

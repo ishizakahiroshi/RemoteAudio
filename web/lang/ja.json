@@ -6,8 +6,13 @@
 
   "brand.name": "Remote Audio",
 
-  "tokenEntry.hint": "ホストの HTTP サーバーで発行されたトークンを貼り付けてください。",
+  "tokenEntry.hint": "ホストの PC で、時計の左にある Remote Audio のアイコンから共有 URL をコピーし、このブラウザで開いてください。その URL かトークンを、ここに貼り付けても接続できます。",
+  "tokenEntry.rejected": "このトークンでは接続できませんでした。入力の間違いか、失効している可能性があります。",
   "tokenEntry.button": "接続",
+
+  "problem.offline": "ホストから応答がありません。PC がスリープしていないか、Remote Audio が動いているかを確かめてください。この画面は自動でつなぎ直します。",
+  "problem.error": "ホストがエラーを返しました: {msg}",
+  "problem.noAnswer": "ホストから応答がありません",
 
   "header.lanExposed": "LAN 露出中",
   "header.settingsTitle": "設定",

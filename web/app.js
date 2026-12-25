@@ -11,6 +11,10 @@ const POLL_MS = 3000;
 const BT_WAIT_MS = 45000;
 const BT_RETRY_MS = 3000;
 const VOLUME_DEBOUNCE_MS = 200;
+// Longer than the server's own limit for an audio call (5 s), so a slow answer
+// is still heard. Without a limit, a request to a PC that went to sleep hangs
+// for as long as the network stack likes and nothing is ever reported.
+const REQUEST_TIMEOUT_MS = 10000;
 const TOKEN_KEY = "audioremote.token";
 const LANG_KEY = "audioremote.lang";
 
@@ -34,13 +38,17 @@ let state = {
   about: null,
   showInactive: false,
   pendingId: null,
+  pendingDone: false,   // the server confirmed the switch to `pendingId`
   btPending: null,      // { id, action: "connect" | "disconnect", until } while a request is in flight
   pollTimer: null,
   needsToken: false,
+  tokenRejected: false, // the server refused a token, as opposed to none being sent
+  problem: null,        // why refreshing fails: { offline, msg }, or null while it works
   about_build: null,    // build_id the `about` payload was fetched for
   lang: null,           // active language code, e.g. "ja"
   strings: {},          // key -> translated string
   langs: [],            // available packs [{code, name}]
+  langsListed: false,   // whether `langs` is the server's full list yet
 };
 
 // Kept outside render state so rebuilding the page during polling never loses
@@ -114,28 +122,49 @@ function pickInitialLang(available) {
   return available[0]?.code || "en";
 }
 
+/** Load a pack and switch to it. Returns whether it worked. The choice is only
+ *  remembered by changeLang(): a pack picked on the guest's behalf must not look
+ *  like one they picked. */
 async function loadLang(code) {
   try {
     const res = await fetch("/lang/" + code + ".json");
     if (!res.ok) throw new Error("lang " + code + " HTTP " + res.status);
     state.strings = await res.json();
     state.lang = code;
-    localStorage.setItem(LANG_KEY, code);
     document.documentElement.lang = code;
+    return true;
   } catch (e) {
     console.warn("lang load failed:", e);
     state.strings = state.strings || {};
+    return false;
+  }
+}
+
+/** Ask the server which packs exist. Refused until there is a valid token, so
+ *  pollOnce() asks again once requests start succeeding. */
+async function loadLangList() {
+  try {
+    state.langs = await api("/api/languages");
+    state.langsListed = true;
+  } catch (_) {
+    // Not listed yet; see above.
   }
 }
 
 async function bootI18n() {
-  try {
-    state.langs = await api("/api/languages");
-  } catch (_) {
-    state.langs = [{ code: "en", name: "English" }];
+  await loadLangList();
+  if (state.langsListed) {
+    await loadLang(pickInitialLang(state.langs));
+    return;
   }
-  const pick = pickInitialLang(state.langs);
-  await loadLang(pick);
+  // No list, typically because the token is still to be entered. The packs
+  // themselves are plain files anyone can read, so try the wanted ones by name.
+  const browser = (navigator.language || "en").toLowerCase().split("-")[0];
+  for (const code of new Set([localStorage.getItem(LANG_KEY), browser, "en"])) {
+    if (code && await loadLang(code)) break;
+  }
+  const name = state.strings._lang?.name || state.lang;
+  state.langs = state.lang ? [{ code: state.lang, name }] : [];
 }
 
 /** Translate a key. params values are substituted into `{name}` placeholders. */
@@ -168,7 +197,14 @@ async function api(path, opts = {}) {
   const headers = new Headers(opts.headers || {});
   const sent = state.token;
   if (sent) headers.set("authorization", "Bearer " + sent);
-  const res = await fetch(path, { ...opts, headers });
+  const signal = globalThis.AbortSignal?.timeout?.(REQUEST_TIMEOUT_MS);
+  let res;
+  try {
+    res = await fetch(path, { signal, ...opts, headers });
+  } catch (_) {
+    // The browser's own words ("Failed to fetch") say nothing to a guest.
+    throw Object.assign(new Error(t("problem.noAnswer")), { offline: true });
+  }
   if (res.status === 401) {
     // The link's token was refused: fall back to the one that was stored.
     if (unconfirmedToken && sent === unconfirmedToken.token) {
@@ -181,6 +217,7 @@ async function api(path, opts = {}) {
     // the old one, so try again once with the current one instead.
     if (state.token && state.token !== sent) return api(path, opts);
     if (sent) {
+      state.tokenRejected = true;
       state.token = "";
       // Only forget what was stored if it is the token that just failed.
       if (localStorage.getItem(TOKEN_KEY) === sent) localStorage.removeItem(TOKEN_KEY);
@@ -211,20 +248,43 @@ async function api(path, opts = {}) {
     localStorage.setItem(TOKEN_KEY, sent);
   }
   if (!res.ok) {
-    const text = await res.text().catch(() => "");
-    throw new Error(res.status + " " + res.statusText + " " + text);
+    throw new Error(errorText(res, await res.text().catch(() => "")));
   }
   if (res.status === 204) return null;
   return res.json();
 }
 
+// Bumped whenever the guest replaces or clears the token, so a poll that was
+// already on its way can tell that its answer belongs to the previous one.
+let tokenEpoch = 0;
+
+/** What to tell the guest about a refused request. The API answers errors as
+ *  JSON; the guards in front of it answer a plain sentence. */
+function errorText(res, text) {
+  let said = text;
+  try {
+    const body = JSON.parse(text);
+    said = [body.context, body.message].filter(Boolean).join(": ");
+  } catch (_) {
+    // Not JSON: use it as it is.
+  }
+  return (said.trim() || res.statusText) + " (" + res.status + ")";
+}
+
+let failedPolls = 0;
+
 async function pollOnce() {
+  const epoch = tokenEpoch;
+  // Which switch was already confirmed when this poll set out. A later one may
+  // be under way by the time the answers are here.
+  const switchDone = state.pendingDone ? switchSeq : null;
   try {
     const results = await Promise.allSettled([
       api("/api/status"),
       api("/api/devices"),
       api("/api/volume"),
     ]);
+    if (epoch !== tokenEpoch) return;
     const [statusResult, devicesResult, volumeResult] = results;
     if (statusResult.status === "rejected" || devicesResult.status === "rejected") {
       const failure = statusResult.status === "rejected" ? statusResult.reason : devicesResult.reason;
@@ -244,12 +304,21 @@ async function pollOnce() {
       console.warn("volume poll failed:", volumeResult.reason);
     }
     state.needsToken = false;
+    failedPolls = 0;
+    state.problem = null;
+    if (!state.langsListed) void loadLangList();
     if (state.pendingId) {
       const d = state.devices.find((x) => x.id === state.pendingId);
       // Clear when the switch landed — or when it provably cannot land
       // anymore: the device vanished from the list or went inactive mid-switch.
-      // Without those two, one unplugged headset locks the picker forever.
-      if (!d || d.state !== "active" || d.is_default_multimedia) state.pendingId = null;
+      // Without those two, one unplugged headset locks the picker forever. So
+      // does a switch that landed and was changed again (by Windows or another
+      // guest) before this poll: once the server has confirmed it, there is
+      // nothing left to wait for, whatever the default is by now.
+      if (switchDone === switchSeq || !d || d.state !== "active" || d.is_default_multimedia) {
+        state.pendingId = null;
+        state.pendingDone = false;
+      }
     }
     settleBluetoothRequest();
     // Skip the full re-render while the user is interacting with something that
@@ -260,8 +329,14 @@ async function pollOnce() {
       render();
     }
   } catch (e) {
-    if (e.message === "unauthorized") return;
+    if (e.message === "unauthorized" || epoch !== tokenEpoch) return;
     console.warn("poll failed:", e);
+    // A single miss is a hiccup (or the server restarting). From the second on,
+    // say so: what is on the page is no longer what the host is doing.
+    failedPolls += 1;
+    if (failedPolls < 2) return;
+    state.problem = { offline: !!e.offline, msg: e.message };
+    if (!state.needsToken && !volumeInteractionInFlight() && !sheetOpen()) render();
   }
 }
 
@@ -276,16 +351,28 @@ function stopPolling() {
 
 // ---------- Actions ----------
 
+// Each switch gets its own number, so a late answer to an earlier one (or a poll
+// from its time) can tell that it says nothing about the switch now under way.
+let switchSeq = 0;
+
 async function setDefault(deviceId) {
+  const seq = ++switchSeq;
   state.pendingId = deviceId;
+  state.pendingDone = false;
   render();
   try {
     await api("/api/devices/" + encodeURIComponent(deviceId) + "/default", {
       method: "POST",
     });
-    setTimeout(pollOnce, 400);
+    if (seq === switchSeq) state.pendingDone = true;
+    // Not while the token form is up: on the host itself a poll succeeds without
+    // a token and would replace the form with a list that no longer refreshes.
+    setTimeout(() => { if (!state.needsToken) pollOnce(); }, 400);
   } catch (e) {
-    state.pendingId = null;
+    if (seq === switchSeq) state.pendingId = null;
+    // The token form is up (a 401 or "Re-enter token"); a toast and a render
+    // here would wipe what the guest is typing.
+    if (e.message === "unauthorized" || state.needsToken) return;
     toast(t("toast.switchFailed", { msg: e.message }), "err");
     render();
     pollOnce();
@@ -387,8 +474,15 @@ async function restartServer() {
 }
 
 function saveToken(tok) {
+  tokenEpoch += 1;
   unconfirmedToken = null;
-  state.token = tok.trim();
+  state.tokenRejected = false;
+  failedPolls = 0;
+  state.problem = null;
+  // The share URL is what people have at hand, so take the token out of it.
+  const fragment = /#(.*)$/.exec(tok.trim())?.[1];
+  const fromUrl = fragment ? new URLSearchParams(fragment).get("t") : null;
+  state.token = (fromUrl || tok).trim();
   localStorage.setItem(TOKEN_KEY, state.token);
   state.needsToken = false;
   render();
@@ -396,7 +490,9 @@ function saveToken(tok) {
 }
 
 function clearToken() {
+  tokenEpoch += 1;
   unconfirmedToken = null;
+  state.tokenRejected = false;
   state.token = "";
   localStorage.removeItem(TOKEN_KEY);
   state.status = null;
@@ -416,7 +512,7 @@ function clearToken() {
 }
 
 async function changeLang(code) {
-  await loadLang(code);
+  if (await loadLang(code)) localStorage.setItem(LANG_KEY, code);
   render();
 }
 
@@ -523,8 +619,9 @@ async function refreshVolumeAfterFailure(revision) {
     volumeControl.dirty.clear();
     updateVolumeDom(volume);
     // render() rebuilds open sheets (scroll position and all); the DOM patch
-    // above is everything that is needed while one is up.
-    if (!sheetOpen()) render();
+    // above is everything that is needed while one is up. The token form would
+    // lose what the guest is typing.
+    if (!sheetOpen() && !state.needsToken) render();
   } catch (e) {
     if (e.message !== "unauthorized") console.warn("volume refresh failed:", e);
   }
@@ -550,8 +647,10 @@ async function sendVolume(request) {
     if (request.revision === volumeControl.revision) {
       volumeControl.active = false;
       volumeControl.dirty.clear();
-      toast(t("toast.volumeFailed", { msg: e.message }), "err");
-      await refreshVolumeAfterFailure(request.revision);
+      if (e.message !== "unauthorized") {
+        toast(t("toast.volumeFailed", { msg: e.message }), "err");
+        await refreshVolumeAfterFailure(request.revision);
+      }
     }
   } finally {
     volumeControl.sending = false;
@@ -575,6 +674,7 @@ function h(tag, attrs = {}, ...children) {
     if (k === "onclick") el.addEventListener("click", v);
     else if (k === "oninput") el.addEventListener("input", v);
     else if (k === "onchange") el.addEventListener("change", v);
+    else if (k === "onkeydown") el.addEventListener("keydown", v);
     else if (k === "class") el.className = v;
     else if (k === "html") el.innerHTML = v;
     else el.setAttribute(k, v);
@@ -586,7 +686,42 @@ function h(tag, attrs = {}, ...children) {
   return el;
 }
 
+/** The keyed control that has the keyboard focus, and its text selection.
+ *
+ *  render() throws every node away, and polling renders every POLL_MS. Without
+ *  putting the focus back, a keyboard user is sent to the top of the page every
+ *  three seconds. Controls opt in with a `data-key` that is stable across
+ *  renders. */
+function rememberFocus() {
+  const el = document.activeElement;
+  const key = el?.getAttribute?.("data-key");
+  return key ? { key, start: el.selectionStart, end: el.selectionEnd } : null;
+}
+
+function restoreFocus(saved) {
+  if (!saved) return;
+  const el = [...app.querySelectorAll("[data-key]")]
+    .find((node) => node.getAttribute("data-key") === saved.key);
+  if (!el) return;
+  el.focus({ preventScroll: true });
+  // Null for anything but a text field, where setSelectionRange would throw.
+  if (saved.start != null && el.setSelectionRange) el.setSelectionRange(saved.start, saved.end);
+}
+
+function closeSheet() {
+  state.showSettings = false;
+  state.showAbout = false;
+  render();
+  // Back to the button that opened it, not to the top of the page.
+  restoreFocus({ key: "settings" });
+}
+
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && sheetOpen()) closeSheet();
+});
+
 function render() {
+  const focused = rememberFocus();
   app.innerHTML = "";
   app.className = "app";
   if (state.needsToken) return renderTokenEntry();
@@ -594,10 +729,20 @@ function render() {
   renderMain();
   if (state.showSettings) renderSettingsSheet();
   if (state.showAbout) renderAboutSheet();
+  restoreFocus(focused);
+  // Keep the keyboard inside an open sheet instead of on the page behind it.
+  const sheet = sheetOpen() ? app.querySelector(".sheet") : null;
+  if (sheet && !sheet.contains(document.activeElement)) sheet.focus();
 }
 
 function renderLoading() {
-  app.append(h("div", { class: "loading" }, t("connecting")));
+  app.append(h("div", { class: "loading" }, t("connecting")), renderProblem());
+}
+
+function renderProblem() {
+  if (!state.problem) return document.createDocumentFragment();
+  return h("div", { class: "notice" },
+    state.problem.offline ? t("problem.offline") : t("problem.error", { msg: state.problem.msg }));
 }
 
 function renderTokenEntry() {
@@ -605,8 +750,10 @@ function renderTokenEntry() {
     h("div", { class: "center" },
       h("h1", {}, t("brand.name")),
       h("p", {}, t("tokenEntry.hint")),
+      state.tokenRejected ? h("div", { class: "notice", role: "alert" }, t("tokenEntry.rejected")) : null,
       h("input", {
         id: "tokenInput", class: "field", type: "text",
+        "aria-label": t("settings.token"),
         placeholder: "ar_live_…", autocomplete: "off",
       }),
       h("br"),
@@ -643,6 +790,7 @@ function renderMain() {
       lanBadge,
       h("button", {
         class: "icon-btn", title: t("header.settingsTitle"),
+        "aria-label": t("header.settingsTitle"), "data-key": "settings",
         onclick: () => { state.showSettings = true; render(); },
       }, "⚙"),
     ),
@@ -665,11 +813,11 @@ function renderMain() {
   const visible = state.showInactive ? state.devices : activeDevices;
   const cards = visible.map((d) => renderDeviceCard(d));
 
-  app.append(header, meta, share, volume, h("div", {}, ...cards));
+  app.append(header, renderProblem(), meta, share, volume, h("div", {}, ...cards));
 
   if (hiddenCount > 0) {
     app.append(h("button", {
-      class: "show-all",
+      class: "show-all", "data-key": "inactive",
       onclick: () => { state.showInactive = !state.showInactive; render(); },
     }, state.showInactive
       ? t("devices.hideInactive")
@@ -687,6 +835,7 @@ function renderVolumePanel() {
   const percent = volumePercent(v.level);
   const slider = h("input", {
     id: "volumeSlider",
+    "data-key": "volume",
     class: "volume-slider",
     type: "range",
     min: "0",
@@ -699,6 +848,7 @@ function renderVolumePanel() {
   });
   const muteButton = h("button", {
     id: "volumeMuteButton",
+    "data-key": "mute",
     class: "btn volume-mute",
     type: "button",
     "aria-label": volumeButtonLabel(v.muted),
@@ -707,6 +857,7 @@ function renderVolumePanel() {
   }, volumeButtonText(v.muted));
   const testButton = h("button", {
     id: "volumeTestButton",
+    "data-key": "test",
     class: "btn volume-test",
     type: "button",
     "aria-label": t("volume.testLabel"),
@@ -736,16 +887,17 @@ function renderSharePanel(entries) {
     h("div", { class: "share-title" }, t("share.title")),
     h("div", { class: "share-meta" }, t("share.hint")),
   );
-  entries.forEach((e) => {
+  entries.forEach((e, i) => {
     const url = e.url;
     const iface = e.interface || "";
     const isVirtual = !!e.virtual_iface;
 
-    const urlInput = h("input", { class: "share-url", type: "text", readonly: "readonly", value: url });
+    const urlInput = h("input", { class: "share-url", type: "text", readonly: "readonly", value: url,
+      "aria-label": t("share.title") + " " + iface, "data-key": "url:" + i });
     const row = h("div", { class: "share-row" },
       urlInput,
       h("button", {
-        class: "btn small",
+        class: "btn small", "data-key": "copy:" + i,
         onclick: (evt) => {
           // Capture the button synchronously: currentTarget is nulled once
           // event dispatch ends, and the promise callback below runs long
@@ -820,6 +972,7 @@ function renderDeviceCard(d) {
     btButton = h("button", {
       class: "btn small ghost bt-action",
       type: "button",
+      "data-key": "bt:" + d.id,
       "aria-label": t(action === "connect" ? "devices.btConnectLabel" : "devices.btDisconnectLabel", { name: d.name || "(unnamed)" }),
       onclick: (e) => {
         // The card itself switches the output; this button must not.
@@ -830,24 +983,37 @@ function renderDeviceCard(d) {
     btButton.disabled = !!state.btPending;
   }
 
+  const choose = () => {
+    // One switch at a time. The server changes Console / Multimedia /
+    // Communications one role at a time, so a second request that overlaps
+    // the first can leave the three roles pointing at different devices —
+    // exactly what this app exists to prevent. The server serializes and
+    // verifies too; this just avoids provoking a guaranteed 409.
+    if (switching) return;
+    if (d.state !== "active") return;
+    if (optimisticSelected && roleNames.length === 3) return;
+    setDefault(d.id);
+  };
+  // The name is what the keyboard and screen readers get as a button. Not the
+  // whole card: a Bluetooth card holds a button of its own, and a button inside
+  // a button is announced as neither.
+  const asButton = d.state !== "active" ? {} : {
+    role: "button",
+    tabindex: "0",
+    "aria-pressed": String(optimisticSelected),
+    "data-key": "device:" + d.id,
+    onkeydown: (e) => {
+      if (e.key !== "Enter" && e.key !== " ") return;
+      e.preventDefault();
+      choose();
+    },
+  };
+
   return h(
     "div",
-    {
-      class: cls,
-      onclick: () => {
-        // One switch at a time. The server changes Console / Multimedia /
-        // Communications one role at a time, so a second request that overlaps
-        // the first can leave the three roles pointing at different devices —
-        // exactly what this app exists to prevent. The server serializes and
-        // verifies too; this just avoids provoking a guaranteed 409.
-        if (switching) return;
-        if (d.state !== "active") return;
-        if (optimisticSelected && roleNames.length === 3) return;
-        setDefault(d.id);
-      },
-    },
+    { class: cls, onclick: choose },
     h("div", { class: "dot" + (optimisticSelected ? " on" : "") }),
-    h("div", { class: "info" },
+    h("div", { class: "info", ...asButton },
       h("div", { class: "name" }, d.name || "(unnamed)"),
       h("div", { class: "sub" }, sub),
     ),
@@ -860,12 +1026,14 @@ function renderDeviceCard(d) {
 
 function renderSettingsSheet() {
   const s = state.status || {};
-  const tokenPreview = state.token.length > 12
-    ? state.token.slice(0, 8) + "…" + state.token.slice(-4)
-    : state.token;
+  // The ends of a generated token (56 characters) tell two of them apart. A
+  // short hand-written one would be given away by them, so it is hidden whole.
+  const tokenPreview = state.token.length >= 48
+    ? state.token.slice(0, 12) + "…" + state.token.slice(-4)
+    : state.token && "…";
 
   const langSelect = h("select", {
-    class: "field small",
+    class: "field small", "aria-label": t("settings.language"), "data-key": "lang",
     onchange: (e) => { changeLang(e.target.value); },
   },
     ...state.langs.map((l) =>
@@ -875,11 +1043,9 @@ function renderSettingsSheet() {
   );
 
   const sheet = h("div", { class: "sheet-bg", onclick: (e) => {
-    if (e.target.classList.contains("sheet-bg")) {
-      state.showSettings = false; render();
-    }
+    if (e.target.classList.contains("sheet-bg")) closeSheet();
   }},
-    h("div", { class: "sheet" },
+    h("div", { class: "sheet", role: "dialog", "aria-modal": "true", tabindex: "-1", "aria-label": t("settings.title") },
       h("h2", {}, t("settings.title")),
       h("div", { class: "row" },
         h("div", { class: "label" }, t("settings.server")),
@@ -891,7 +1057,7 @@ function renderSettingsSheet() {
       ),
       h("div", { class: "row" },
         h("div", { class: "label" }, t("settings.sort")),
-        h("div", { class: "val" }, s.device_sort || "?"),
+        h("div", { class: "val" }, s.device_sort ? t("sort." + s.device_sort) : "?"),
       ),
       h("div", { class: "row" },
         h("div", { class: "label" }, t("settings.token")),
@@ -937,7 +1103,7 @@ function renderSettingsSheet() {
       // Content-Security-Policy without 'unsafe-inline'.
       h("div", { class: "sheet-actions" },
         h("button", { class: "btn ghost small spaced",
-          onclick: () => { state.showSettings = false; render(); },
+          onclick: closeSheet,
         }, t("settings.close")),
         h("button", { class: "btn small",
           onclick: () => {
@@ -971,19 +1137,19 @@ function renderAboutSheet() {
   const bg = h("div", {
     class: "sheet-bg",
     onclick: (e) => {
-      if (e.target.classList.contains("sheet-bg")) {
-        state.showAbout = false; render();
-      }
+      if (e.target.classList.contains("sheet-bg")) closeSheet();
     },
   });
 
-  const sheet = h("div", { class: "sheet about" });
+  const sheet = h("div", {
+    class: "sheet about", role: "dialog", "aria-modal": "true", tabindex: "-1", "aria-label": t("about.title"),
+  });
 
   sheet.append(
     h("div", { class: "about-head" },
       h("h2", {}, t("about.title")),
-      h("button", { class: "icon-btn", title: t("settings.close"),
-        onclick: () => { state.showAbout = false; render(); },
+      h("button", { class: "icon-btn", title: t("settings.close"), "aria-label": t("settings.close"),
+        onclick: closeSheet,
       }, "×"),
     ),
   );
@@ -1088,9 +1254,10 @@ function renderAboutLinks(a) {
 
 let toastTimer = null;
 function toast(msg, kind = "") {
-  toastEl.textContent = msg;
-  toastEl.className = "toast" + (kind ? " " + kind : "");
+  // Shown first: a live region that is still hidden is not read out.
   toastEl.hidden = false;
+  toastEl.className = "toast" + (kind ? " " + kind : "");
+  toastEl.textContent = msg;
   if (toastTimer) clearTimeout(toastTimer);
   toastTimer = setTimeout(() => { toastEl.hidden = true; }, 2400);
 }

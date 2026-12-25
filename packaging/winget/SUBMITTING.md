@@ -5,10 +5,13 @@ job in `.github/workflows/release.yml` opens the pull request at every release,
 because `wingetcreate update` edits manifests that already exist upstream — it
 cannot create a package that has never been there.
 
-Current status (2026-08-04): the first submission is open as
-[#411865](https://github.com/microsoft/winget-pkgs/pull/411865). Wait for that
-PR to merge before testing the live `winget install` path or adding
-`WINGET_PKGS_TOKEN` for later releases.
+Current status: nothing is published yet. The first attempt,
+[#411865](https://github.com/microsoft/winget-pkgs/pull/411865), was closed on
+2026-08-05 without merging: the manifests were not under a `<version>/` folder,
+and v0.2.0 was close. The next submission is a new pull request after v0.2.0 is
+out, under the identifier used in this folder (that attempt was named
+`ishizakahiroshi.AudioRemote`). Until it is merged, `winget install` finds
+nothing and `WINGET_PKGS_TOKEN` has no use.
 
 ## What is in this folder
 
@@ -16,9 +19,9 @@ Three files, which is what winget's schema 1.6 requires for one version:
 
 | File | Holds |
 |---|---|
-| `ishizakahiroshi.AudioRemote.yaml` | the version and which locale is the default |
-| `ishizakahiroshi.AudioRemote.installer.yaml` | the download URL, its SHA256, and how to unpack it |
-| `ishizakahiroshi.AudioRemote.locale.en-US.yaml` | everything a person reads: name, description, licence, links |
+| `ishizakahiroshi.RemoteAudio.yaml` | the version and which locale is the default |
+| `ishizakahiroshi.RemoteAudio.installer.yaml` | the download URL, its SHA256, and how to unpack it |
+| `ishizakahiroshi.RemoteAudio.locale.en-US.yaml` | everything a person reads: name, description, licence, links |
 
 They are the master copy. The ones users install from live in
 `microsoft/winget-pkgs`; these stay here so the package can be rebuilt from the
@@ -62,7 +65,7 @@ Invoke-WebRequest $url -OutFile $env:TEMP\ar.zip
 
 1. Fork `microsoft/winget-pkgs`.
 2. Copy the three files to
-   `manifests/i/ishizakahiroshi/AudioRemote/<version>/` in the fork — the path
+   `manifests/i/ishizakahiroshi/RemoteAudio/<version>/` in the fork — the path
    is derived from the identifier and is not optional.
 3. Open a pull request against `microsoft/winget-pkgs`.
 4. Their bots validate the manifest, install the package in a sandbox and run
@@ -92,19 +95,19 @@ newest winget-pkgs manifest names, it skips with a warning instead of opening
 the pull request. That version is submitted by hand, the same way as the first
 one:
 
-1. In `ishizakahiroshi.AudioRemote.installer.yaml`, set `PackageVersion`, the
+1. In `ishizakahiroshi.RemoteAudio.installer.yaml`, set `PackageVersion`, the
    `InstallerUrl`, the `InstallerSha256` (from the release's `SHA256SUMS.txt`)
    and `ReleaseDate`, and change `RelativeFilePath` to `RemoteAudio.exe`. Keep
    `PortableCommandAlias: audioremote`, so the command people type does not
    change. Update `PackageVersion` in the other two files too.
 2. Validate and submit as in "Before submitting" and "The first submission",
-   into `manifests/i/ishizakahiroshi/AudioRemote/<version>/`.
+   into `manifests/i/ishizakahiroshi/RemoteAudio/<version>/`.
 
 Once that version is merged, later releases update automatically again.
 
 ## Things that will bite
 
-- **The identifier is permanent.** `ishizakahiroshi.AudioRemote` cannot be
+- **The identifier is permanent.** `ishizakahiroshi.RemoteAudio` cannot be
   renamed later without publishing a new package and orphaning the old one.
 - **Prereleases are excluded on purpose.** `winget install` with no version
   argument takes the newest manifest, so an `-rc` published here would be handed

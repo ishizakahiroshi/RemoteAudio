@@ -296,7 +296,7 @@ fn banner() {
     println!("  RemoteAudio serve         run one server in the foreground, no tray icon");
     println!("  RemoteAudio serve --no-open   skip auto-opening the browser");
     println!(
-        "  RemoteAudio setup         interactive config wizard (bind / token / sort / recovery)"
+        "  RemoteAudio setup         interactive config wizard (bind / token / sort / port / recovery)"
     );
     println!("  RemoteAudio list          list playback endpoints + current defaults");
     println!("  RemoteAudio set <id>      switch default (Console/Multimedia/Communications)");
@@ -966,13 +966,12 @@ fn run_setup() {
     if yes() {
         print!("   New port (1024–65535): ");
         std::io::stdout().flush().ok();
-        if let Ok(n) = read_line().trim().parse::<u16>() {
-            if n >= 1024 {
+        match parse_port_answer(&read_line()) {
+            Ok(n) => {
                 choices.port = Some(n);
                 println!("   -> port = {n}");
-            } else {
-                println!("   port must be >= 1024; keeping {}", cfg.server.port);
             }
+            Err(reason) => println!("   {reason}; keeping {}", cfg.server.port),
         }
     }
     println!();
@@ -1127,6 +1126,40 @@ fn port_change_firewall_notice(
     ]
 }
 
+/// The port typed at the wizard, or why it cannot be used. Said out loud either
+/// way: `70000` or a stray letter used to be dropped without a word, and
+/// "Saved." right after it read as if the port had changed.
+#[cfg(windows)]
+fn parse_port_answer(answer: &str) -> Result<u16, String> {
+    let answer = answer.trim();
+    match answer.parse::<u16>() {
+        Ok(n) if n >= 1024 => Ok(n),
+        _ => Err(format!("{answer:?} is not a port between 1024 and 65535")),
+    }
+}
+
+/// Unix seconds as `YYYY-MM-DD` (UTC), for the `created` column of `token list`.
+#[cfg(windows)]
+fn utc_date(unix: u64) -> String {
+    // Days to a civil date, counting years from March so that the leap day is
+    // the last one: http://howardhinnant.github.io/date_algorithms.html
+    let days = unix / 86_400 + 719_468;
+    let era = days / 146_097;
+    let day_of_era = days % 146_097;
+    let year_of_era =
+        (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let shifted_month = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * shifted_month + 2) / 5 + 1;
+    let month = if shifted_month < 10 {
+        shifted_month + 3
+    } else {
+        shifted_month - 9
+    };
+    let year = era * 400 + year_of_era + u64::from(month <= 2);
+    format!("{year:04}-{month:02}-{day:02}")
+}
+
 #[cfg(windows)]
 fn yes() -> bool {
     matches!(
@@ -1243,7 +1276,7 @@ fn run_token(args: &[String]) {
                 let created = if t.created_at == 0 {
                     "-".to_string()
                 } else {
-                    t.created_at.to_string()
+                    utc_date(t.created_at)
                 };
                 let shown = if reveal {
                     t.token.clone()
@@ -1482,6 +1515,32 @@ mod tests {
         // on the tray, and the tray never borrows a console.
         assert_eq!(DEFAULT_COMMAND, "supervise");
         assert!(!prints_to_a_terminal(DEFAULT_COMMAND));
+    }
+
+    #[test]
+    fn setup_says_why_a_port_was_not_accepted() {
+        assert_eq!(super::parse_port_answer(" 18000\r\n"), Ok(18000));
+        assert_eq!(super::parse_port_answer("1024"), Ok(1024));
+        assert_eq!(super::parse_port_answer("65535"), Ok(65535));
+        for bad in ["80", "0", "70000", "-1", "18000x", "", "http"] {
+            let reason = super::parse_port_answer(bad).expect_err(bad);
+            assert!(reason.contains("1024"), "{bad:?}: {reason:?}");
+            assert!(reason.contains("65535"), "{bad:?}: {reason:?}");
+        }
+    }
+
+    #[test]
+    fn token_dates_are_readable() {
+        for (unix, date) in [
+            (0, "1970-01-01"),
+            (86_399, "1970-01-01"),
+            (951_782_400, "2000-02-29"),
+            (1_798_675_199, "2026-12-30"),
+            (1_798_675_200, "2026-12-31"),
+            (4_107_542_400, "2100-03-01"),
+        ] {
+            assert_eq!(super::utc_date(unix), date, "{unix}");
+        }
     }
 
     #[test]

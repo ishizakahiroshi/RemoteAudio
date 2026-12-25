@@ -574,8 +574,15 @@ impl Tray {
             }
             id if id >= ID_SHARE_BASE => {
                 if let Some(entry) = self.shares.get(id - ID_SHARE_BASE) {
-                    let url = entry.url.clone();
-                    self.copy(&url);
+                    // Only a failure is worth a window: without one, whatever was
+                    // on the clipboard before gets pasted as the share URL.
+                    if !self.copy(&entry.url) {
+                        welcome::report_with_title(
+                            &self.strings,
+                            "tray.share.title",
+                            "tray.share.copyFailedBody",
+                        );
+                    }
                 }
             }
             _ => {}

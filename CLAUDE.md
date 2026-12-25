@@ -28,14 +28,14 @@ Windows 11 ホスト（ホスト）の**既定音声出力デバイス**を、�
 | ビルド | Cargo |
 | 対象 OS（サーバー） | Windows 11 のみ |
 | Windows API | `windows` crate（COM）／`IMMDeviceEnumerator` ／ 非公開 `IPolicyConfig` |
-| HTTP サーバー | axum 等の軽量 crate（予定） |
-| 静的アセット同梱 | `rust-embed` 等で単一バイナリに Web UI を埋め込み（予定） |
+| HTTP サーバー | axum 0.7（tokio） |
+| 静的アセット同梱 | `rust-embed` で単一バイナリに Web UI を埋め込み |
 | 設定 | `%APPDATA%\audioremote\config.toml`（bind / allowed_networks / `[tray] auto_restart`）。保存は temp + rename の atomic 書き込み |
 | 認証 | `Authorization: Bearer <token>`（初回生成・名前付き複数トークン・失効可。`RemoteAudio token add\|revoke\|list`）。**token だけは起動時スナップショットにせず `src/auth.rs` が mtime 監視で再読込**（失効を再起動なしで反映） |
 | MSRV | `rust-version = "1.85"`（lock 済み依存の実効下限。`validate.yml` の MSRV job で固定検証） |
 | 配布（主） | npm レジストリ（Rust exe を optionalDependencies でプラットフォーム別に同梱） |
 | 配布（副） | crates.io（`cargo install audioremote`）／ GitHub Releases（exe + SHA256SUMS・未署名） |
-| 配布（v0.2 で追加） | winget（`ishizakahiroshi.AudioRemote`）。GitHub Releases の zip を指すだけで、ビルド経路は増やさない。マニフェスト原本は `packaging/winget/` |
+| 配布（v0.2 で追加） | winget（`ishizakahiroshi.RemoteAudio`）。GitHub Releases の zip を指すだけで、ビルド経路は増やさない。マニフェスト原本は `packaging/winget/` |
 | 配布（v0.2 で追加） | Microsoft Store（表示名 `Remote Audio`、Product ID `9PC6L3B67FV9`、MSIX identity `ishizakahiroshi.RemoteAudio`。ホスト exe の MSIX、Store が再署名するので証明書不要。初回提出待ち） |
 
 ## ディレクトリ構成
@@ -45,13 +45,14 @@ Windows 11 ホスト（ホスト）の**既定音声出力デバイス**を、�
 - `src/auth.rs` — 稼働中の token 集合（config.toml 変更を mtime 監視で再読込）
 - `src/audio/` — Core Audio ラッパー。`GetId` の `PWSTR` は `CoTaskString` で必ず `CoTaskMemFree`
 - `bin/audioremote.js` / `test/launcher.test.mjs` — npm ランチャーとその node:test
+- `web/` — 埋め込む Web UI。`test/web-token.test.mjs` が `app.js` を擬似 DOM で動かして確かめる（`npm test`）
 - `Cargo.toml` — パッケージ定義（`name = "audioremote"` / `version = "0.1.0"`。crates.io には予約用 `0.0.0` と本リリース `0.1.0` が併存）
 - `docs/local/` — plan / recap / bugfix / pending（**gitignore・非公開**。"local" の名のとおり追跡しない。公開したい開発ドキュメントは `docs/` 直下へ置く）
   - `archive/v0.1.x/` — **v0.1 系（0.1.0 以降）のリリースサイクル全記録**をまとめる箱（release md / 実装計画 / 監査 2 件 / bugfix 3 件）。patch リリースの記録も同じ箱へ入れる
 - `packaging/` — 配布用の原本。`audioremote.manifest`（exe に埋め込む Win32 マニフェスト。**欠けると exe が起動しない**）／ `winget/` ／ `msix/`。`packaging/scoop/` は公開対象外の学習・参照用原本で、提出経路には含めない
 - `scripts/` — `secrets-scan.dual.mjs`（doxguard 実行アダプタ）/ `install-hooks.{sh,ps1}`
 - `.githooks/` — layer 2 pre-commit（`core.hooksPath = .githooks` で有効化）
-- `.github/workflows/` — layer 3 CI (`secrets-scan.yml`)
+- `.github/workflows/` — `validate.yml`（fmt / clippy / test / MSRV / cargo audit）・`release.yml`（タグ駆動の配布）・`msstore-publish.yml`（手動）・layer 3 の `secrets-scan.yml` と `gitleaks.yml`
 
 ## 開発時のデプロイ構成（重要）
 
@@ -79,7 +80,7 @@ Windows 11 ホスト（ホスト）の**既定音声出力デバイス**を、�
 
 このリポジトリ固有:
 
-- **v0.1 は 2026-07-31 に v0.1.0 としてリリース済み**（npm / crates.io / GitHub Releases の 3 チャネル）。当時の実装計画と全記録は `docs/local/archive/v0.1.x/`。**次の作業単位は `docs/local/archive/plan_audioremote-v0.2-resident-ux.md`**（親 1 枚 + 子 4 枚・作業ブランチは `develop`）。版をまたぐ方針の正典は引き続き `docs/local/plan_audioremote-roadmap.md`
+- **v0.1 は 2026-07-31 に v0.1.0 としてリリース済み**（npm / crates.io / GitHub Releases の 3 チャネル）。当時の実装計画と全記録は `docs/local/archive/v0.1.x/`。**次の作業単位は `docs/local/archive/plan_audioremote-v0.2-resident-ux.md`**（親 1 枚 + 子 4 枚・作業ブランチは `develop`）。版をまたぐ方針の正典は引き続き `docs/local/archive/plan_audioremote-roadmap.md`
 - **音声デバイス切替は必ず Windows のデバイス ID で行う**（表示名は再接続等で変わりうる）
 - **切替 API は 3 役割（Console/Multimedia/Communications）まとめて変更する**（個別切替は v0.1 スコープ外）。`IPolicyConfig` は 1 役割ずつ設定するため、**切替後に 3 役割を再列挙して照合し、分裂していれば 409 を返す**。並行切替は `AudioGate` で直列化する（新しい音声操作を追加する時も必ず gate 経由にする）
 - **loopback は token をバイパスするため、状態変更 API には same-origin 検証（`Sec-Fetch-Site` / `Origin`）が必須**。これを外すと任意の Web ページからホストの出力先を切り替えられる（CSRF）
@@ -106,6 +107,6 @@ Windows 11 ホスト（ホスト）の**既定音声出力デバイス**を、�
 | **どのファイルが何をして、どのテーブルを読み書きするか**（探す前にここ） | `.omitnix/index.json`。全ファイルの索引とテーブル逆引き。**解析できなかったファイルも名前と理由付きで載る**ので「索引に無い」と「読めなかった」を取り違えない。参照 0 件は「未使用」ではない。**`generated.commit` が HEAD と違えば索引はその commit 時点のもの**なので、古いまま断定せず `omitnix` で作り直すか、古いことを添えて答える |
 | ユーザー向け README | `README.md` |
 | Codex/他 AI 用入口 | `AGENTS.md` |
-| ロードマップ（v0.1 → v0.2 → v0.3+ の正典） | `docs/local/plan_audioremote-roadmap.md` |
+| ロードマップ（v0.1 → v0.2 → v0.3+ の正典） | `docs/local/archive/plan_audioremote-roadmap.md` |
 | v0.1 系のリリースサイクル全記録 | `docs/local/archive/v0.1.x/` |
 | ホストへのデプロイ手順 | `docs/local/setup_host-deploy-pipeline.md` |

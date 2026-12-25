@@ -7,7 +7,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -129,6 +129,25 @@ test("winget-submit stops when the zip no longer holds the file the manifest run
   assert.ok(check >= 0, "winget-submit must compare the zip with the manifest");
   assert.ok(check < submit, "the comparison has to come before the submission");
   assert.match(text, /steps\.layout\.outputs\.matches == 'true'/);
+});
+
+test("the manifests, the workflow and the guides use one winget identifier", () => {
+  // winget treats another identifier as another package, and one that has been
+  // published cannot be renamed.
+  const id = "ishizakahiroshi.RemoteAudio";
+  const root = join(here, "..");
+  const file = (...parts) => readFileSync(join(root, ...parts), "utf8");
+  const manifests = readdirSync(join(root, "packaging", "winget")).filter((name) => name.endsWith(".yaml"));
+  assert.deepEqual(manifests.sort(), [`${id}.installer.yaml`, `${id}.locale.en-US.yaml`, `${id}.yaml`]);
+  for (const name of manifests) {
+    assert.match(file("packaging", "winget", name), new RegExp(`^PackageIdentifier: ${id}$`, "m"), name);
+  }
+  const submit = jobs(read("release.yml"))["winget-submit"];
+  assert.ok(submit.includes(`wingetcreate.exe update ${id} `));
+  assert.ok(submit.includes(`manifests/i/${id.replace(".", "/")}'`));
+  assert.ok(submit.includes(`/${id}.installer.yaml`));
+  assert.ok(file("README.md").includes(`winget install ${id}\n`) || file("README.md").includes(`winget install ${id}\r\n`));
+  assert.ok(file("packaging", "winget", "SUBMITTING.md").includes(`manifests/i/${id.replace(".", "/")}/<version>/`));
 });
 
 test("crates-publish checks Cargo.toml's version against the tag", () => {

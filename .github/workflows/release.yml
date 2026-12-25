@@ -399,13 +399,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $base = 'repos/microsoft/winget-pkgs/contents/manifests/i/ishizakahiroshi/AudioRemote'
+          $base = 'repos/microsoft/winget-pkgs/contents/manifests/i/ishizakahiroshi/RemoteAudio'
           $versions = @(gh api $base --jq '.[] | select(.type == "dir") | .name')
           if ($LASTEXITCODE -ne 0) { throw "cannot list the winget-pkgs manifests" }
           $latest = $versions | Where-Object { $_ -match '^\d+(\.\d+){1,3}$' } |
             Sort-Object { [version]$_ } | Select-Object -Last 1
           if (-not $latest) { throw "no released version in winget-pkgs" }
-          $manifest = (gh api "$base/$latest/ishizakahiroshi.AudioRemote.installer.yaml" `
+          $manifest = (gh api "$base/$latest/ishizakahiroshi.RemoteAudio.installer.yaml" `
             -H 'Accept: application/vnd.github.raw') -join "`n"
           if ($LASTEXITCODE -ne 0) { throw "cannot read the winget-pkgs installer manifest" }
           $match = [regex]::Match($manifest, '(?m)^\s*-\s*RelativeFilePath:\s*(\S+)\s*$')
@@ -445,7 +445,7 @@ jobs:
           # `update` and not `new`: it edits the manifests already in
           # winget-pkgs, which is why the first version has to be submitted by
           # hand once (see packaging/winget/SUBMITTING.md).
-          .\wingetcreate.exe update ishizakahiroshi.AudioRemote `
+          .\wingetcreate.exe update ishizakahiroshi.RemoteAudio `
             --version $env:VERSION `
             --urls $url `
             --submit `

@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "generated": {
-    "commit": "458c3a3e6524dd3c3fa0ce4d1ef597894e64815a",
+    "commit": "bf9263270995dc0b165ad30fc36458d6cc2997c4",
     "dirty": true,
     "tool": "omitnix 0.1.4",
     "partial": false,
@@ -538,7 +538,7 @@
       "reason": "no adapter claims '.md'"
     },
     {
-      "path": "packaging/winget/ishizakahiroshi.AudioRemote.installer.yaml",
+      "path": "packaging/winget/ishizakahiroshi.RemoteAudio.installer.yaml",
       "adapter": null,
       "status": "unclaimed",
       "fields": {},
@@ -546,7 +546,7 @@
       "reason": "no adapter claims '.yaml'"
     },
     {
-      "path": "packaging/winget/ishizakahiroshi.AudioRemote.locale.en-US.yaml",
+      "path": "packaging/winget/ishizakahiroshi.RemoteAudio.locale.en-US.yaml",
       "adapter": null,
       "status": "unclaimed",
       "fields": {},
@@ -554,7 +554,7 @@
       "reason": "no adapter claims '.yaml'"
     },
     {
-      "path": "packaging/winget/ishizakahiroshi.AudioRemote.yaml",
+      "path": "packaging/winget/ishizakahiroshi.RemoteAudio.yaml",
       "adapter": null,
       "status": "unclaimed",
       "fields": {},
