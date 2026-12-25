@@ -17,7 +17,7 @@ the browser.
   at this first start.
 - Press **Finish setting up** in the welcome window. The program file has a new
   name, so Windows has to be asked again to let other devices on your network
-  connect.
+  connect. The same button sets the app to start at sign-in and copies a share URL.
 - If you use the zip, delete the old `audioremote.exe` once the new version runs.
 - Your settings and tokens in `%APPDATA%\audioremote\config.toml` are kept, and
   share URLs you already opened or bookmarked keep working.
@@ -26,7 +26,8 @@ the browser.
 
 - The program is now called **Remote Audio** and its file is `RemoteAudio.exe`
   (it was `audioremote.exe`). The npm package, the crate, the `audioremote`
-  command of the npm package and the settings folder keep their names.
+  command of the npm package and the settings folder keep their names. Installed
+  with `cargo install`, the command is now `RemoteAudio`.
 - Started without a command, the app stays in the notification area instead of
   running a server in the terminal. `serve` still runs one server and opens the
   browser.
