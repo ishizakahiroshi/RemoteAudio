@@ -25,6 +25,8 @@
 
   "share.title": "Open on another machine",
   "share.hint": "Opening this URL on a guest Win11 / phone / VM browser signs you in automatically.",
+  "share.historyNote": "A URL copied with this button can stay in the Windows clipboard history (Win+V) and, with clipboard sync on, reach your other devices.",
+  "share.historyNoteTray": "To avoid that, right-click the Remote Audio icon next to the clock and use \"{item}\".",
   "share.copy": "Copy",
   "share.copied": "Copied",
   "share.copyFailed": "Copy failed",
@@ -160,16 +162,27 @@
   "tray.cannotStart.configBody": "The settings file could not be read.\n\n{detail}\n\nSettings file: {path}\n\nFix the typo (Notepad is fine) and start Remote Audio again. If you are not sure how, rename the file to set it aside: the next start creates a fresh one with the defaults (and a new connection token).",
   "tray.cannotStart.otherBody": "Starting up failed.\n\n{detail}\n\nSettings file: {path}\n\nIf starting again fails the same way, restart the PC and try once more.",
 
+  "launch.started": "Remote Audio is running in the notification area, next to the clock. It keeps running when you close this terminal.",
+  "launch.howTo": "  Open:  {url}\n  Stop:  right-click the Remote Audio icon next to the clock and choose \"{quit}\"",
+  "launch.npxNote": "Started with npx, it cannot be registered to start at sign-in: npx keeps the app in a temporary place that can be cleaned up. To use it every day, stop this one and install it with npm i -g audioremote. From then on, audioremote starts it.",
+  "launch.portInUse": "Port {port} is in use by another program.\n\nClose that program, or pick another port with {setup}, and start again.",
+  "launch.portRefused": "Windows did not allow the use of port {port}. Another program holds it, or Windows has reserved it.\n\nPick another port with {setup} and start again.",
+  "launch.noSuchAddress": "The address {address}, set as bind in the settings file, does not belong to this PC.\n\nSettings file: {path}\n\nChange it to an address of this PC, or to \"0.0.0.0\" for all of them, and start again.",
+  "launch.badServerSettings": "The settings file has a value under [server] that cannot be used.\n\n{detail}\n\nSettings file: {path}\n\nCorrect it and start again.",
+
   "tray.callout.here": "Remote Audio lives here",
 
   "tray.setup.doneTitle": "Remote Audio setup",
   "tray.setup.doneBody": "Start at logon is on and LAN access is allowed. The share URL, including its connection token, is on your clipboard — paste it into the browser on your other machine.\n\nClose this window and an arrow will point at Remote Audio's icon. That icon is how you open it from now on.",
   "tray.setup.noFirewallBody": "Start at logon is on and the share URL, including its connection token, is on your clipboard. LAN access was not allowed, so other machines may not reach this host yet.\n\nClose this window and an arrow will point at Remote Audio's icon. That icon is how you open it from now on.",
   "tray.setup.noShareBody": "Start at logon is on. There is no share URL to copy yet — LAN access is off, or there is no usable token.\n\nClose this window and an arrow will point at Remote Audio's icon. That icon is how you open it from now on.",
+  "tray.setup.copyFailedBody": "Start at logon is on. The share URL could not be copied; another application may be using the clipboard. To copy it, right-click Remote Audio's icon and choose \"Copy share URL (includes connection token)\".\n\nClose this window and an arrow will point at Remote Audio's icon. That icon is how you open it from now on.",
   "tray.setup.tempBody": "Remote Audio is running from a temporary folder (for example straight out of a zip), so autostart and LAN access were not registered. Move RemoteAudio.exe to a folder you keep (Documents, for example), start it from there and run the setup again.\n\nWhen you close this window, an arrow will point to the Remote Audio icon.",
+  "tray.setup.npxBody": "Remote Audio was started with npx, so autostart and LAN access were not registered: npx keeps the app in a temporary place that can be cleaned up.\n\nTo use it every day, right-click its icon and choose Quit, then run npm i -g audioremote in a terminal. Start it with audioremote after that and run the setup again.\n\nWhen you close this window, an arrow will point to the Remote Audio icon.",
   "tray.setup.failedBody": "Setup did not finish. Run `RemoteAudio.exe --install-autostart` from a terminal.\n\nRemote Audio itself is running. Close this window and an arrow will point at its icon.",
   "tray.setup.packagedBody": "The share URL, including its connection token, is on your clipboard — paste it into the browser on your other machine.\n\nStart at sign-in and LAN access are both on already in the Store edition (start at sign-in can be switched off in Task Manager → Startup apps).\n\nClose this window and an arrow will point at Remote Audio's icon. That icon is how you open it from now on.",
   "tray.setup.packagedNoShareBody": "There is no share URL to copy yet — LAN access is off, or there is no usable token.\n\nStart at sign-in and LAN access are both on already in the Store edition.\n\nClose this window and an arrow will point at Remote Audio's icon. That icon is how you open it from now on.",
+  "tray.setup.packagedCopyFailedBody": "The share URL could not be copied; another application may be using the clipboard. To copy it, right-click Remote Audio's icon and choose \"Copy share URL (includes connection token)\".\n\nStart at sign-in and LAN access are both on already in the Store edition.\n\nClose this window and an arrow will point at Remote Audio's icon. That icon is how you open it from now on.",
 
   "tray.shortcut.title": "Remote Audio desktop shortcut",
   "tray.shortcut.confirmBody": "This shortcut will store a share URL containing a live connection token. Anyone who can open the file can connect without entering a token.\n\nCreate it on the Desktop? An existing Remote Audio shortcut with the same name will be updated.",
@@ -178,7 +191,7 @@
   "tray.shortcut.noShareBody": "There is no share URL to save, so the shortcut could not be created. LAN access may be off, or there may be no usable token.",
 
   "tray.share.title": "Share URL",
-  "tray.share.copiedBody": "The share URL, including its connection token, is on the clipboard. Paste it into the browser on your other machine.",
+  "tray.share.copiedBody": "The share URL, including its connection token, is on the clipboard. Paste it into the browser on your other machine.\n\nSo that the token does not stay behind, the copy is kept out of the Windows clipboard history (Win+V) and is not synchronized to your other devices.",
   "tray.share.copyFailedBody": "The share URL could not be copied. Another application may be using the clipboard.",
   "tray.share.noShareBody": "There is no share URL yet. LAN access may be off, or there may be no usable token."
 }

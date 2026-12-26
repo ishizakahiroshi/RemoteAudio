@@ -154,3 +154,16 @@ test("crates-publish checks Cargo.toml's version against the tag", () => {
   const text = jobs(read("release.yml"))["crates-publish"];
   assert.match(text, /cargo metadata --no-deps/);
 });
+
+test("the GitHub Release opens with the CHANGELOG section of its version", () => {
+  const file = (...parts) => readFileSync(join(here, "..", ...parts), "utf8").replace(/\r\n/g, "\n");
+  const { version } = JSON.parse(file("package.json"));
+  const section = file("CHANGELOG.md").split(/^(?=## \[)/m).find((part) => part.startsWith(`## [${version}] - `));
+  assert.ok(section, `CHANGELOG.md has no section for ${version}`);
+  assert.ok(section.split("\n").slice(1).join("\n").trim() !== "", `the section for ${version} is empty`);
+  const workflow = jobs(read("release.yml"));
+  // Checked before anything is built, and handed to the release.
+  assert.ok(workflow.preflight.includes('grep -qF "## [$version]" CHANGELOG.md'));
+  assert.match(workflow["github-release"], /CHANGELOG\.md > changes\.md/);
+  assert.match(workflow["github-release"], /gh release create .*--notes-file changes\.md/);
+});

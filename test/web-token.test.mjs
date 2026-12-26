@@ -196,7 +196,7 @@ const withDefault = (id) => [SPEAKERS, HEADSET].map((d) => ({
 const settle = async () => { for (let i = 0; i < 50; i++) await Promise.resolve(); await new Promise((r) => setImmediate(r)); };
 
 /** Boot the page. `server` is mutable: tests change what the host answers. */
-async function open({ language = "en", storage = {}, hash = "", server = {} } = {}) {
+async function open({ language = "en", storage = {}, hash = "", server = {}, origin = "http://192.0.2.10:17650" } = {}) {
   Object.assign(server, { tokens: ["tok_good"], devices: withDefault("spk"), ...server });
   FakeNode.focused = null;
   const app = new FakeNode("div");
@@ -222,7 +222,7 @@ async function open({ language = "en", storage = {}, hash = "", server = {} } = 
     if (!server.loopback && !server.tokens.includes(token)) return answer(401, null, "unauthorized");
     if (server.failing) return answer(500, server.failing);
     if (path === "/api/languages") return answer(200, [{ code: "en", name: "English" }, { code: "ja", name: "日本語" }]);
-    if (path === "/api/status") return answer(200, { bind: "0.0.0.0", port: 17650, device_sort: "state", share_urls: [] });
+    if (path === "/api/status") return answer(200, { bind: "0.0.0.0", port: 17650, device_sort: "state", share_urls: [], ...server.status });
     if (path === "/api/devices") return answer(200, { devices: server.devices });
     if (path === "/api/volume") return answer(200, { device_id: "spk", level: 0.5, muted: false });
     if (opts?.method === "POST") { (server.posts ??= []).push(path); return answer(204, null); }
@@ -239,7 +239,7 @@ async function open({ language = "en", storage = {}, hash = "", server = {} } = 
       setItem: (k, v) => stored.set(k, String(v)),
       removeItem: (k) => stored.delete(k),
     },
-    location: { hash, pathname: "/", search: "", origin: "http://192.0.2.10:17650" },
+    location: { hash, pathname: "/", search: "", origin },
     history: { replaceState() {} },
     document: {
       documentElement: {},
@@ -573,4 +573,28 @@ test("the settings hide a short token and name the sort order in words", async (
   page.run("state.showSettings = true; render();");
   assert.ok(!page.app.textContent.includes("handmade"), page.app.textContent);
   assert.ok(page.app.textContent.includes(pack("en")["sort.state"] + "Token"));
+});
+
+// ---------- Copying a share URL ----------
+
+test("the copy button says that the URL can stay in the clipboard history", async () => {
+  // A page cannot keep a copy out of the history; the app's own icon can.
+  const share_urls = [{ url: "http://192.0.2.10:17650/#t=tok_example", interface: "Ethernet", virtual_iface: false }];
+  for (const language of ["en", "ja"]) {
+    const words = pack(language);
+    const menuItem = words["tray.menu.copyShare"];
+    const openHost = (supervised) => open({
+      language, origin: "http://127.0.0.1:17650",
+      server: { loopback: true, status: { share_urls, supervised } },
+    });
+
+    const resident = await openHost(true);
+    assert.match(resident.app.textContent, /Win\+V/);
+    assert.ok(resident.app.textContent.includes(menuItem), "the way around it is not named");
+
+    // `RemoteAudio serve` has no icon to point at.
+    const direct = await openHost(false);
+    assert.match(direct.app.textContent, /Win\+V/);
+    assert.ok(!direct.app.textContent.includes(menuItem), direct.app.textContent);
+  }
 });

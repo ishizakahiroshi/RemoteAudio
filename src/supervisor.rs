@@ -35,6 +35,13 @@ pub const SUPERVISED_ENV: &str = "AUDIOREMOTE_SUPERVISED";
 /// way to bounce the server, and every local process can reach loopback.
 pub const RESTART_MARKER: &str = "__audioremote_restart__";
 
+/// The line a supervised server prints once its port is open.
+const LISTENING_MARKER: &str = "__audioremote_listening__";
+
+/// What a supervised server puts in front of the reason when it cannot start.
+/// The reason follows as a JSON string, so that it stays on one line.
+const START_FAILED_MARKER: &str = "__audioremote_start_failed__ ";
+
 /// How long a freshly installed build has to stay up before we stop holding its
 /// predecessor in reserve.
 ///
@@ -79,6 +86,41 @@ pub fn ask_parent_to_restart() {
     // when a terminal would be line-buffered. An unflushed request is a restart
     // that silently never happens.
     let _ = io::stdout().flush();
+}
+
+/// Tell the supervising parent that the port is open.
+pub fn tell_parent_listening() {
+    tell_parent(LISTENING_MARKER);
+}
+
+/// Tell the supervising parent why this server is about to exit. `reason` is
+/// shown to the person who started the app.
+pub fn tell_parent_start_failed(reason: &str) {
+    tell_parent(&start_failed_line(reason));
+}
+
+fn start_failed_line(reason: &str) -> String {
+    format!("{START_FAILED_MARKER}{}", serde_json::json!(reason))
+}
+
+fn tell_parent(line: &str) {
+    use std::io::Write;
+
+    let mut out = io::stdout().lock();
+    let _ = writeln!(out, "{line}");
+    let _ = out.flush();
+}
+
+/// How the first server a supervisor started got on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FirstStart {
+    /// Its port is open.
+    Listening,
+    /// It gave up and said why, in words meant for the user.
+    Refused(String),
+    /// It could not be run, or ended without a word. For a log, or as the
+    /// detail of a message.
+    Failed(String),
 }
 
 /// Restarts granted inside one [`RESTART_WINDOW`]. The death that would need one
@@ -184,12 +226,16 @@ pub fn backoff_delay(attempt: u32) -> Duration {
 
 /// Spawn the monitor thread and return the control handle plus its join handle.
 ///
+/// The receiver answers once, when the first server is up or has failed. Drop
+/// it if nobody is waiting: retries go on either way.
+///
 /// The caller must keep the [`Handle`] alive for as long as it wants the child
 /// supervised: dropping every handle disconnects the channel, which the monitor
 /// reads as "nobody can ask for anything again" and shuts down.
-pub fn start(auto_restart: bool) -> io::Result<(Handle, JoinHandle<()>)> {
+pub fn start(auto_restart: bool) -> io::Result<(Handle, Receiver<FirstStart>, JoinHandle<()>)> {
     let exe = std::env::current_exe()?;
     let (tx, rx) = mpsc::channel();
+    let (first_tx, first_rx) = mpsc::channel();
     let state = Arc::new(Mutex::new(SupervisorState::Restarting));
     let handle = Handle {
         tx,
@@ -197,8 +243,8 @@ pub fn start(auto_restart: bool) -> io::Result<(Handle, JoinHandle<()>)> {
     };
     let joiner = std::thread::Builder::new()
         .name("audioremote-supervisor".to_string())
-        .spawn(move || Monitor::new(exe, state, auto_restart).run(rx))?;
-    Ok((handle, joiner))
+        .spawn(move || Monitor::new(exe, state, auto_restart, first_tx).run(rx))?;
+    Ok((handle, first_rx, joiner))
 }
 
 /// Route Ctrl+C and console-close to [`request_shutdown`] so the monitor kills
@@ -239,6 +285,9 @@ struct Monitor {
     /// a clean exit into a hang.
     child_tx: Sender<Request>,
     child_rx: Receiver<Request>,
+    /// Where to report how the first server got on. Handed to that server's
+    /// reader thread, so `None` from the first spawn on.
+    first_start: Option<Sender<FirstStart>>,
     job: Option<Job>,
     child: Option<Child>,
     /// Restarts already spent in the current window.
@@ -253,7 +302,12 @@ struct Monitor {
 }
 
 impl Monitor {
-    fn new(exe: PathBuf, shared: Arc<Mutex<SupervisorState>>, auto_restart: bool) -> Self {
+    fn new(
+        exe: PathBuf,
+        shared: Arc<Mutex<SupervisorState>>,
+        auto_restart: bool,
+        first_start: Sender<FirstStart>,
+    ) -> Self {
         let (child_tx, child_rx) = mpsc::channel();
         Self {
             exe,
@@ -261,6 +315,7 @@ impl Monitor {
             auto_restart,
             child_tx,
             child_rx,
+            first_start: Some(first_start),
             job: Job::new(),
             child: None,
             failures: 0,
@@ -413,6 +468,9 @@ impl Monitor {
             }
             Err(e) => {
                 let reason = format!("cannot start {}: {e}", self.exe.display());
+                if let Some(first_start) = self.first_start.take() {
+                    let _ = first_start.send(FirstStart::Failed(reason.clone()));
+                }
                 // A staged build too broken to even load lands here. Put the
                 // old one back before the backoff starts, or every retry in the
                 // budget is spent on the same corpse.
@@ -469,35 +527,12 @@ impl Monitor {
     /// A thread and not a poll: reading a pipe blocks, and the monitor loop has
     /// a tray waiting on it. The thread ends by itself when the child dies and
     /// the pipe closes.
-    fn watch_child_output(&self, stdout: std::process::ChildStdout) -> io::Result<()> {
+    fn watch_child_output(&mut self, stdout: std::process::ChildStdout) -> io::Result<()> {
         let requests = self.child_tx.clone();
+        let first_start = self.first_start.take();
         std::thread::Builder::new()
             .name("audioremote-child-stdout".to_string())
-            .spawn(move || {
-                for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-                    if line.trim() == RESTART_MARKER {
-                        // Queued like any other request, so it goes through the
-                        // same kill / stage / spawn path as the tray menu.
-                        if requests.send(Request::Restart).is_err() {
-                            break;
-                        }
-                        continue;
-                    }
-                    // Goes nowhere in a release build, where the supervisor has
-                    // no stdio handle of its own. In `cargo run` it lands in
-                    // the terminal. Not `println!`: that panics when stdout is
-                    // a pipe whose reader has gone (`supervise | more` closed,
-                    // a launcher that exited), and with panic=abort the whole
-                    // supervisor — tray, server and all — would go with it.
-                    // Echoing is best effort; the line is simply dropped.
-                    use std::io::Write;
-                    let _ = writeln!(
-                        std::io::stdout().lock(),
-                        "{}",
-                        crate::sanitize_terminal_text(&line)
-                    );
-                }
-            })
+            .spawn(move || read_child_output(BufReader::new(stdout), &requests, first_start))
             .map(|_| ())
     }
 
@@ -669,6 +704,59 @@ impl Drop for Monitor {
     fn drop(&mut self) {
         self.kill_child();
     }
+}
+
+/// The body of a reader thread: everything one server prints, until it ends.
+///
+/// `first_start` is answered from here and nowhere else, so the reason a server
+/// gives always wins over the bare fact that it ended: both arrive in order, on
+/// this one pipe.
+fn read_child_output(
+    output: impl BufRead,
+    requests: &Sender<Request>,
+    mut first_start: Option<Sender<FirstStart>>,
+) {
+    let mut answer = |outcome: FirstStart| {
+        if let Some(first_start) = first_start.take() {
+            let _ = first_start.send(outcome);
+        }
+    };
+    for line in output.lines().map_while(Result::ok) {
+        if line.trim() == RESTART_MARKER {
+            // Queued like any other request, so it goes through the same
+            // kill / stage / spawn path as the tray menu.
+            if requests.send(Request::Restart).is_err() {
+                break;
+            }
+            continue;
+        }
+        if line.trim() == LISTENING_MARKER {
+            answer(FirstStart::Listening);
+            continue;
+        }
+        if let Some(reason) = line.strip_prefix(START_FAILED_MARKER) {
+            answer(match serde_json::from_str(reason) {
+                Ok(reason) => FirstStart::Refused(reason),
+                Err(_) => FirstStart::Failed(reason.to_string()),
+            });
+            continue;
+        }
+        // Goes nowhere in a release build, where the supervisor has no stdio
+        // handle of its own. In `cargo run` it lands in the terminal. Not
+        // `println!`: that panics when stdout is a pipe whose reader has gone
+        // (`supervise | more` closed), and with panic=abort the whole
+        // supervisor — tray, server and all — would go with it. Echoing is best
+        // effort; the line is simply dropped.
+        use std::io::Write;
+        let _ = writeln!(
+            std::io::stdout().lock(),
+            "{}",
+            crate::sanitize_terminal_text(&line)
+        );
+    }
+    answer(FirstStart::Failed(
+        "the server ended before its port was open".to_string(),
+    ));
 }
 
 // ---- backup files -----------------------------------------------------------
@@ -937,11 +1025,61 @@ mod tests {
     }
 
     #[test]
-    fn the_restart_marker_cannot_be_mistaken_for_a_log_line() {
-        // It shares stdout with the server's own output, so it has to be a
-        // string nothing else would ever print.
-        assert!(RESTART_MARKER.starts_with("__audioremote"));
-        assert!(!RESTART_MARKER.contains(char::is_whitespace));
+    fn the_markers_cannot_be_mistaken_for_a_log_line() {
+        // They share stdout with the server's own output, so they have to be
+        // strings nothing else would ever print.
+        let markers = [
+            RESTART_MARKER,
+            LISTENING_MARKER,
+            START_FAILED_MARKER.trim_end(),
+        ];
+        for marker in markers {
+            assert!(marker.starts_with("__audioremote"), "{marker}");
+            assert!(!marker.contains(char::is_whitespace), "{marker}");
+        }
+    }
+
+    /// Feed `output` through the reader as the first server's and collect every
+    /// answer it gives about the start.
+    fn first_start_of(output: &str) -> Vec<FirstStart> {
+        let (requests, _keep) = mpsc::channel();
+        let (tx, rx) = mpsc::channel();
+        read_child_output(output.as_bytes(), &requests, Some(tx));
+        rx.try_iter().collect()
+    }
+
+    #[test]
+    fn an_open_port_is_a_start_and_what_follows_is_not_a_second_answer() {
+        assert_eq!(
+            first_start_of(&format!("[listening]\n{LISTENING_MARKER}\nlater\n")),
+            vec![FirstStart::Listening]
+        );
+    }
+
+    #[test]
+    fn a_server_that_says_why_it_cannot_start_is_quoted_in_full() {
+        let reason = "port 17650 is taken\n\nsecond paragraph: \"音声\"";
+        assert_eq!(
+            first_start_of(&format!("banner\n{}\n", start_failed_line(reason))),
+            vec![FirstStart::Refused(reason.to_string())]
+        );
+    }
+
+    #[test]
+    fn a_server_that_ends_without_a_word_is_a_failed_start() {
+        let answers = first_start_of("banner\n");
+        assert!(
+            matches!(answers.as_slice(), [FirstStart::Failed(_)]),
+            "{answers:?}"
+        );
+    }
+
+    #[test]
+    fn a_later_server_still_passes_on_restarts() {
+        let (requests, received) = mpsc::channel();
+        let output = format!("{LISTENING_MARKER}\n{RESTART_MARKER}\n");
+        read_child_output(output.as_bytes(), &requests, None);
+        assert_eq!(received.try_iter().collect::<Vec<_>>(), [Request::Restart]);
     }
 
     #[cfg(windows)]

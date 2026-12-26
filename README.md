@@ -4,10 +4,9 @@ Switch your **Windows 11 host's default audio output device** from any browser o
 No more walking back to the host to change the output from Nest Hub Max to wired earphones
 during a meeting — do it from a Hyper-V guest, WSL2, your phone, or another PC.
 
-> Status: **v0.1.0 released** (2026-07-31) on npm, crates.io and GitHub Releases.
-> The v0.2 resident UX is being prepared on `develop`; the Microsoft Store name
-> **Remote Audio** is reserved (Product ID `9PC6L3B67FV9`) and its first submission
-> is pending. Scoop is intentionally not a supported v0.2 channel.
+> Status: **v0.2.0** (2026-12-26) on npm, crates.io and GitHub Releases. What changed, and what to
+> do when you update from v0.1.0, is in the
+> [changelog](https://github.com/ishizakahiroshi/RemoteAudio/blob/main/CHANGELOG.md).
 
 ---
 
@@ -42,7 +41,7 @@ Physical devices (Nest Hub Max / wired earphones / headphones / …)
 
 ```powershell
 npm i -g audioremote
-# or run it once without installing:
+# or try it without installing (this copy cannot be set to start at sign-in):
 npx audioremote
 ```
 
@@ -57,20 +56,18 @@ the published `SHA256SUMS.txt`, and run the extracted `RemoteAudio.exe`.
 The package and crate namespace remains `audioremote` for compatibility; the
 native executable distributed by v0.2 and later is `RemoteAudio.exe`.
 
-**winget** (v0.2; available after the first manifest submission):
+**winget** (not available yet; this will be the command once the package has been accepted there):
 
 ```powershell
 winget install ishizakahiroshi.RemoteAudio
 ```
 
-**Microsoft Store**: **Remote Audio** is reserved and the MSIX identity is now
-`ishizakahiroshi.RemoteAudio`. The first submission is still pending. The Store
-edition will be installed and updated by Microsoft, carries Microsoft's signature,
-and targets Windows 11 (build 22000 or later); it is not a portable download.
+**Microsoft Store**: not available yet. The Store edition will be installed and
+updated by Microsoft, carry Microsoft's signature, and target Windows 11 (build
+22000 or later).
 
-**Scoop** is not a supported v0.2 install path. The manifest under
-`packaging/scoop/` is retained as a learning/reference artifact; use the Store or
-winget for supported package-manager installs.
+**Scoop** is not a supported install path. The manifest under `packaging/scoop/`
+is kept for reference only.
 
 **crates.io** (builds from source, needs Rust 1.85+):
 
@@ -78,11 +75,10 @@ winget for supported package-manager installs.
 cargo install audioremote
 ```
 
-npm, GitHub Releases and crates.io have been live since v0.1.0. The winget manifest is prepared
-for v0.2, but its first external publication is still pending. Once available, the supported
-package-manager path will unpack the same zip attached to the GitHub release and check it against
-the same `SHA256SUMS.txt`, so there is no separate build to distrust. The binary is **unsigned**
-— see Security posture for the warning and verification details.
+npm and GitHub Releases carry the same executable: the npm package is filled from the zip attached
+to the GitHub release after checking it against `SHA256SUMS.txt`, so there is no separate build to
+distrust. winget will use that zip too. The binary is **unsigned** — see Security posture for the
+warning and verification details.
 
 ## Getting started, end to end
 
@@ -99,9 +95,16 @@ another Windows machine all work the same way.
    available from the tray later; `RemoteAudio share` prints all share URLs explicitly.
 
 Installed with npm, every `RemoteAudio …` command in this document is also available as
-`audioremote …` (for example `audioremote share`). Started that way, the app belongs to the
-terminal and ends when that window is closed; from the next sign-in on, the autostart entry runs
-it on its own.
+`audioremote …` (for example `audioremote share`). `audioremote` on its own starts the app apart
+from the terminal: the command waits until the app is up, prints how to open and stop it, and
+returns to the prompt, and the app keeps running after the window is closed. To stop it, right-click
+its icon and choose **Quit**; Ctrl+C in the terminal does not reach it. If the app cannot start —
+the port is taken, or `config.toml` has a mistake — the command prints the reason and exits with a
+non-zero code, and the app does not stay. Every other command stays in the terminal as usual.
+
+`npx audioremote` runs a copy that npm keeps in a temporary place and may delete, so it is not
+registered to start at sign-in: **Finish setting up** and `--install-autostart` say so and change
+nothing. Quit that copy and install the app with `npm i -g audioremote` to use it every day.
 
 **On the guest, once:**
 
@@ -253,15 +256,18 @@ you the rule, not the logon entry — the command reports what to run later from
 an elevated prompt. Uninstalling removes both, and asks for elevation again for
 the firewall half.
 
-If the exe is moved, run the install command again.
+If the exe is moved, run the install command again. A copy running from a
+temporary folder, or fetched by `npx`, is not registered: the entry would stop
+working as soon as that folder is cleaned up. The command says what to do instead.
 
 ## Roadmap
 
 - **v0.1** — Host server + HTTP API + built-in Web UI, including device switching,
   master volume/mute, and minimal per-user autostart (released 2026-07-31).
 - **v0.2** — Host-side resident UX: tray icon, no console window, full autostart
-  (firewall rule, restart and crash recovery), remote restart, plus winget /
-  Microsoft Store distribution. **Nothing new to install on the guest.**
+  (firewall rule, restart and crash recovery) and remote restart (released
+  2026-12-26). **Nothing new to install on the guest.**
+- **Next** — winget and Microsoft Store distribution.
 - **v0.3+** — Automatic HTTPS provisioning, and a PWA entry point on top of it
   (a PWA needs a secure context, which plain `http://` on a LAN address is not).
   Per-app volume (the Windows volume mixer, from the guest) also sits here: it
@@ -334,13 +340,14 @@ Device usage history (for `device_sort = "recent"`) is stored separately in `%AP
 - **Framing is refused** (`Content-Security-Policy: frame-ancestors 'none'` + `X-Frame-Options: DENY`), so the token-free loopback UI cannot be used for clickjacking. Every response also carries `X-Content-Type-Options: nosniff` and `Referrer-Policy: no-referrer`.
 - **Tokens are masked in console output.** Resident mode does not print share URLs. Direct `serve` masks existing tokens on startup; only a newly generated first-run token is shown there, while the explicit `RemoteAudio share` command prints full URLs on demand. `token list` masks by default (`--show` to reveal). This keeps live credentials out of scrollback, screen shares and redirected logs.
 - The resident welcome screen does **not** copy a live share URL silently at launch. It explains that the URL contains a connection token and copies it only after the user presses the setup button or the tray copy action; the completion dialog says what was copied.
+- **A share URL copied from the app's icon or its windows stays out of the Windows clipboard history (Win+V) and is not synchronized to your other devices.** It pastes as usual; the copy is marked with the clipboard formats Windows provides for this, which other clipboard managers may or may not respect. If the mark cannot be set, the copy fails and says so. **This does not cover a URL copied anywhere else**: a web page cannot set those marks, so the **Copy** button in the Web UI on the host leaves the URL, token included, in the history when you have it turned on, and so does copying the output of `RemoteAudio share` from a terminal. Use the icon's menu, or remove the entry in Win+V afterwards.
 - The tray can also create an Internet Shortcut (`.url`) on the Desktop for a selected LAN address. This is an explicit, confirmed action because the file stores the live connection token; treat the shortcut like a password.
 - When bound to LAN, the guest UI shows a **"LAN exposed"** badge as a reminder.
 - No unsigned exe direct-download flow is recommended for end users; use the npm channel to avoid SmartScreen prompts.
 
 ### Plain HTTP, and what that costs
 
-v0.1 speaks **HTTP, not HTTPS**. On a LAN segment you control that is a
+Remote Audio speaks **HTTP, not HTTPS**. On a LAN segment you control that is a
 considered trade, not an oversight — but be clear about it: the bearer token
 travels in a header in the clear, so anyone able to sniff the segment (an
 untrusted Wi-Fi AP, an ARP-spoofing device) can capture and replay it until you
@@ -408,9 +415,11 @@ audioremote/
 ├── bin/audioremote.js          npm launcher (resolves + runs the native binary)
 ├── npm/platforms/              per-platform npm packages carrying the .exe
 ├── test/                       node:test suite (npm launcher, Web UI, publish workflows)
+├── tests/                      cargo integration tests (how the real exe reports its start)
 ├── packaging/                  winget / MSIX / Scoop sources and the exe manifest
 ├── assets/                     icon source and MSIX logos
 ├── Cargo.toml                  package definition
+├── CHANGELOG.md                what changed in each version
 ├── CLAUDE.md / AGENTS.md       AI entry points
 ├── LICENSE                     MIT
 ├── scripts/                    secrets-scan + hook installer

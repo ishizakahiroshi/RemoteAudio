@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "generated": {
-    "commit": "bf9263270995dc0b165ad30fc36458d6cc2997c4",
+    "commit": "51aa06abd4122aaadeeccd36aea6a5670765a17c",
     "dirty": true,
     "tool": "omitnix 0.1.4",
     "partial": false,
@@ -138,11 +138,11 @@
     "discovery_note": ""
   },
   "coverage": {
-    "discovered": 78,
-    "analyzed": 34,
+    "discovered": 82,
+    "analyzed": 37,
     "unresolved": 1,
     "unknown": 0,
-    "unclaimed": 43,
+    "unclaimed": 44,
     "skipped_by_config": 0
   },
   "files": [
@@ -231,6 +231,14 @@
     },
     {
       "path": "AGENTS.md",
+      "adapter": null,
+      "status": "unclaimed",
+      "fields": {},
+      "unresolved": [],
+      "reason": "no adapter claims '.md'"
+    },
+    {
+      "path": "CHANGELOG.md",
       "adapter": null,
       "status": "unclaimed",
       "fields": {},
@@ -955,6 +963,35 @@
       "unresolved": []
     },
     {
+      "path": "src/clipboard.rs",
+      "adapter": "rust",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "value",
+          "value": "Put a share URL on the clipboard without it staying behind there."
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "out_of_scope"
+        }
+      },
+      "unresolved": []
+    },
+    {
       "path": "src/config.rs",
       "adapter": "rust",
       "status": "analyzed",
@@ -1020,6 +1057,35 @@
         "summary": {
           "state": "value",
           "value": "String lookup for the **host** side of the app (the tray)."
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "out_of_scope"
+        }
+      },
+      "unresolved": []
+    },
+    {
+      "path": "src/launcher.rs",
+      "adapter": "rust",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "value",
+          "value": "Answering the npm launcher that started this process."
         },
         "authentication": {
           "state": "not_configured"
@@ -1335,13 +1401,42 @@
       "unresolved": []
     },
     {
+      "path": "tests/supervised_start.rs",
+      "adapter": "rust",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "value",
+          "value": "What a supervised server tells its parent about its start, checked on the"
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "out_of_scope"
+        }
+      },
+      "unresolved": []
+    },
+    {
       "path": "web/app.js",
       "adapter": "tsjs",
       "status": "unresolved",
       "fields": {
         "summary": {
           "state": "value",
-          "value": "Remote Audio v0.1 built-in Web UI."
+          "value": "Remote Audio built-in Web UI."
         },
         "authentication": {
           "state": "not_configured"

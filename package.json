@@ -1,6 +1,6 @@
 {
   "name": "audioremote",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Switch your Windows 11 host's default audio output device from any browser on the LAN",
   "type": "module",
   "os": ["win32"],
@@ -20,7 +20,7 @@
     "node": ">=22"
   },
   "optionalDependencies": {
-    "@ishizakahiroshi/audioremote-win32-x64": "0.1.0"
+    "@ishizakahiroshi/audioremote-win32-x64": "0.2.0"
   },
   "keywords": ["windows", "audio", "core-audio", "remote", "endpoint", "lan"],
   "repository": {
