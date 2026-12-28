@@ -146,17 +146,21 @@ function tOptional(key) {
 
 // ---------- Networking ----------
 
+// A device switch or token change invalidates earlier requests. Within one
+// generation accept a slow refresh only until a newer one succeeds.
+let tokenEpoch = 0;
+let deviceEpoch = 0;
+let switching = false;
+let pollSeq = 0;
+let lastDevicesPoll = 0;
+
 async function api(path, opts = {}) {
+  const session = tokenEpoch;
   const headers = new Headers(opts.headers || {});
   if (state.token) headers.set("authorization", "Bearer " + state.token);
   const res = await fetch(path, { ...opts, headers });
   if (res.status === 401) {
-    if (state.token) {
-      state.token = "";
-      localStorage.removeItem(TOKEN_KEY);
-    }
-    state.needsToken = true;
-    render();
+    if (session === tokenEpoch) clearToken();
     throw new Error("unauthorized");
   }
   if (!res.ok) {
@@ -168,12 +172,15 @@ async function api(path, opts = {}) {
 }
 
 async function pollOnce() {
+  const epoch = deviceEpoch;
+  const seq = ++pollSeq;
   try {
     const results = await Promise.allSettled([
       api("/api/status"),
       api("/api/devices"),
       api("/api/volume"),
     ]);
+    if (switching || epoch !== deviceEpoch || seq < lastDevicesPoll) return;
     const [statusResult, devicesResult, volumeResult] = results;
     if (statusResult.status === "rejected" || devicesResult.status === "rejected") {
       const failure = statusResult.status === "rejected" ? statusResult.reason : devicesResult.reason;
@@ -185,6 +192,7 @@ async function pollOnce() {
     const devicesResp = devicesResult.value;
     state.status = status;
     state.devices = devicesResp.devices || [];
+    lastDevicesPoll = seq;
     if (volumeResult.status === "fulfilled") {
       if (!volumeInteractionInFlight()) {
         state.volume = volumeResult.value;
@@ -222,14 +230,25 @@ function stopPolling() {
 // ---------- Actions ----------
 
 async function setDefault(deviceId) {
+  const request = ++deviceEpoch;
+  switching = true;
   state.pendingId = deviceId;
   render();
   try {
     await api("/api/devices/" + encodeURIComponent(deviceId) + "/default", {
       method: "POST",
     });
-    setTimeout(pollOnce, 400);
+    if (request !== deviceEpoch) return;
+    switching = false;
+    // A refresh begun during the POST may still carry the previous default.
+    const confirmed = ++deviceEpoch;
+    setTimeout(() => {
+      if (confirmed === deviceEpoch) return pollOnce();
+    }, 400);
   } catch (e) {
+    if (request !== deviceEpoch) return;
+    switching = false;
+    ++deviceEpoch;
     state.pendingId = null;
     toast(t("toast.switchFailed", { msg: e.message }), "err");
     render();
@@ -238,6 +257,10 @@ async function setDefault(deviceId) {
 }
 
 function saveToken(tok) {
+  ++tokenEpoch;
+  ++deviceEpoch;
+  switching = false;
+  state.pendingId = null;
   state.token = tok.trim();
   localStorage.setItem(TOKEN_KEY, state.token);
   state.needsToken = false;
@@ -246,6 +269,10 @@ function saveToken(tok) {
 }
 
 function clearToken() {
+  ++tokenEpoch;
+  ++deviceEpoch;
+  switching = false;
+  state.pendingId = null;
   state.token = "";
   localStorage.removeItem(TOKEN_KEY);
   state.status = null;
