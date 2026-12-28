@@ -272,19 +272,25 @@ function errorText(res, text) {
 }
 
 let failedPolls = 0;
+let pollSeq = 0;
+let lastDevicesPoll = 0;
 
 async function pollOnce() {
+  const seq = ++pollSeq;
   const epoch = tokenEpoch;
-  // Which switch was already confirmed when this poll set out. A later one may
-  // be under way by the time the answers are here.
-  const switchDone = state.pendingDone ? switchSeq : null;
+  const switchAtStart = switchSeq;
+  const btAtStart = btSeq;
+  const switchDone = state.pendingDone;
   try {
     const results = await Promise.allSettled([
       api("/api/status"),
       api("/api/devices"),
       api("/api/volume"),
     ]);
-    if (epoch !== tokenEpoch) return;
+    // A snapshot from before a device action cannot confirm or cancel it.
+    if (epoch !== tokenEpoch || switchAtStart !== switchSeq || btAtStart !== btSeq) return;
+    // A newer refresh may have finished first. Use its list for Bluetooth retries.
+    if (seq < lastDevicesPoll) return state.devices;
     const [statusResult, devicesResult, volumeResult] = results;
     if (statusResult.status === "rejected" || devicesResult.status === "rejected") {
       const failure = statusResult.status === "rejected" ? statusResult.reason : devicesResult.reason;
@@ -296,6 +302,7 @@ async function pollOnce() {
     const devicesResp = devicesResult.value;
     state.status = status;
     state.devices = devicesResp.devices || [];
+    lastDevicesPoll = seq;
     if (volumeResult.status === "fulfilled") {
       if (!volumeInteractionInFlight()) {
         state.volume = volumeResult.value;
@@ -315,7 +322,7 @@ async function pollOnce() {
       // does a switch that landed and was changed again (by Windows or another
       // guest) before this poll: once the server has confirmed it, there is
       // nothing left to wait for, whatever the default is by now.
-      if (switchDone === switchSeq || !d || d.state !== "active" || d.is_default_multimedia) {
+      if (switchDone || !d || d.state !== "active" || d.is_default_multimedia) {
         state.pendingId = null;
         state.pendingDone = false;
       }
@@ -328,6 +335,7 @@ async function pollOnce() {
     if (!volumeInteractionInFlight() && !sheetOpen()) {
       render();
     }
+    return state.devices;
   } catch (e) {
     if (e.message === "unauthorized" || epoch !== tokenEpoch) return;
     console.warn("poll failed:", e);
@@ -403,15 +411,21 @@ async function requestBluetooth(deviceId, action) {
     // Lost the token (a 401 or "Re-enter token"): the entry form owns the
     // screen now, so stop without polling or rendering over it.
     if (state.needsToken) { state.btPending = null; return; }
-    await pollOnce();
+    const devices = await pollOnce();
     if (!btLive(seq)) return;
     // The deadline is checked here too: pollOnce only settles the request
     // when the device list actually arrived.
-    if (Date.now() > state.btPending.until) { expireBluetoothRequest(); return; }
-    if (state.btPending.action === "connect" && !(await sendBluetoothRequest(seq))) return;
+    if (Date.now() >= state.btPending.until) { expireBluetoothRequest(); return; }
+    // Wait out a failed refresh or a speaker temporarily missing from the list.
+    const device = devices?.find((d) => d.id === deviceId);
+    if (action === "connect" && device?.bluetooth && device.state === "unplugged") {
+      if (!(await sendBluetoothRequest(seq))) return;
+    }
     setTimeout(tick, BT_RETRY_MS);
   };
-  setTimeout(tick, 1000);
+  // Look early for an answer, but give the speaker the full retry interval.
+  setTimeout(() => { if (btLive(seq)) pollOnce(); }, 1000);
+  setTimeout(tick, BT_RETRY_MS);
 }
 
 function btLive(seq) {
@@ -447,7 +461,7 @@ function settleBluetoothRequest() {
   if (done) {
     state.btPending = null;
     toast(t(p.action === "connect" ? "toast.btConnected" : "toast.btDisconnected", { name: d.name }));
-  } else if (Date.now() > p.until) {
+  } else if (Date.now() >= p.until) {
     expireBluetoothRequest();
   }
 }

@@ -254,7 +254,9 @@ async function open({ language = "en", storage = {}, hash = "", server = {}, ori
     fetch: async (path, opts) => {
       if (server.hold) await new Promise((release) => held.push(release));
       if (server.holdPosts && opts?.method === "POST") await new Promise((release) => heldPosts.push(release));
-      return route(path, opts);
+      const reply = route(path, opts);
+      if (server.holdReplies) await new Promise((release) => held.push(release));
+      return reply;
     },
   };
   vm.createContext(context);
@@ -469,6 +471,119 @@ test("a switch that fails after a new token was saved unlocks the list", async (
   page.server.failing = { context: "playback device is not active" };
   await page.releasePosts();
   assert.equal(page.run("state.pendingId"), null);
+});
+
+// Capture the old answers now, but let a later refresh finish first.
+function delayRefresh(page) {
+  page.server.holdReplies = true;
+  const pending = page.poll();
+  page.server.holdReplies = false;
+  return async () => { await page.release(); await pending; };
+}
+
+test("a delayed refresh cannot restore the previous output after a test sound", async () => {
+  const page = await open({ storage: TOKEN });
+  const button = () => page.find((n) => n.attrs["data-key"] === "test");
+  page.server.holdPosts = true;
+  button().fire("click");
+  const deliver = delayRefresh(page);
+  page.server.devices = withDefault("hs");
+  await page.poll();
+  assert.ok(button().disabled);
+  assert.ok(cardOf(page, "Headset").classList.contains("selected"));
+
+  await page.releasePosts();
+  await deliver();
+  assert.ok(!button().disabled);
+  assert.ok(cardOf(page, "Headset").classList.contains("selected"));
+  assert.deepEqual(page.server.posts, ["/api/test-sound"]);
+});
+
+const paired = (state, id = "spk") => withDefault(id).map((d) =>
+  d.id === "hs" ? { ...d, bluetooth: true, state } : d);
+async function pressBluetooth(page) {
+  cardOf(page, "Headset").querySelector(".bt-action").fire("click");
+  await settle();
+}
+
+test("a late refresh cannot undo a disconnect or finish the next connection", async () => {
+  const page = await open({ storage: TOKEN, server: { devices: paired("active", "hs") } });
+  const deliver = delayRefresh(page);
+
+  await pressBluetooth(page);
+  page.server.devices = paired("unplugged");
+  await page.poll();
+  await pressBluetooth(page);
+  await deliver();
+  assert.ok(cardOf(page, "Speakers").classList.contains("selected"));
+  assert.equal(page.run("state.btPending?.action"), "connect");
+
+  await page.elapse(1000);
+  // The regular refresh overtakes the retry's own check.
+  page.server.holdReplies = true;
+  await page.elapse(3000);
+  page.server.holdReplies = false;
+  await page.poll();
+  await page.release();
+  page.server.devices = paired("active");
+  await page.poll();
+  await page.elapse(3000);
+  assert.equal(page.run("state.btPending"), null);
+  assert.ok(cardOf(page, "Speakers").classList.contains("selected"));
+  assert.deepEqual(page.server.posts, [
+    "/api/devices/hs/disconnect", "/api/devices/hs/connect", "/api/devices/hs/connect",
+  ]);
+});
+
+test("a list from before a switch cannot cancel it when the device comes back", async () => {
+  const page = await open({ storage: TOKEN });
+  page.server.devices = [withDefault("spk")[0]];
+  const deliver = delayRefresh(page);
+
+  page.server.devices = withDefault("spk");
+  page.server.holdPosts = true;
+  cardOf(page, "Headset").fire("click");
+  await deliver();
+  assert.equal(page.run("state.pendingId"), "hs");
+  await page.releasePosts();
+  page.server.devices = withDefault("hs");
+  await page.elapse(400);
+  assert.equal(page.run("state.pendingId"), null);
+  assert.ok(cardOf(page, "Headset").classList.contains("selected"));
+});
+
+for (const gap of ["missing device", "offline host"]) {
+  test(`Connect waits for a fresh list before retrying (${gap})`, async () => {
+    const page = await open({ storage: TOKEN, server: { devices: paired("unplugged") } });
+    await pressBluetooth(page);
+    if (gap === "missing device") page.server.devices = [withDefault("spk")[0]];
+    else page.server.down = true;
+    await page.elapse(1000);
+    await page.elapse(3000);
+    assert.equal(page.server.posts.length, 1);
+    assert.equal(page.run("state.btPending?.action"), "connect");
+
+    page.server.down = false;
+    page.server.devices = paired("unplugged");
+    await page.elapse(3000);
+    assert.deepEqual(page.server.posts, ["/api/devices/hs/connect", "/api/devices/hs/connect"]);
+  });
+}
+
+test("Connect retries every three seconds and stops at 45 seconds", async () => {
+  const page = await open({ storage: TOKEN, server: { devices: paired("unplugged") } });
+  page.run("let now = 0; Date.now = () => now");
+  await pressBluetooth(page);
+  page.run("now = 1000");
+  await page.elapse(1000);
+  for (let attempt = 1; attempt <= 15; attempt++) {
+    assert.equal(page.server.posts.length, attempt);
+    page.run(`now = ${attempt * 3000}`);
+    await page.elapse(3000);
+  }
+  assert.equal(page.server.posts.length, 15);
+  assert.equal(page.run("state.btPending"), null);
+  assert.equal(page.toast.textContent, pack("en")["toast.btConnectTimeout"]);
 });
 
 // ---------- Keyboard and screen readers ----------
